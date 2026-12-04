@@ -16,9 +16,9 @@ These instructions prepare a release alongside the VPS's other projects. Use the
 
 Use a hostname with trusted HTTPS and the DNS control needed for Clerk production setup. Coolify's default IP-based `sslip.io` URL provides HTTP. A hostname under your existing HTTPS wildcard can work if it satisfies your Clerk settings. [Coolify domains](https://coolify.io/docs/core/networking/domains).
 
-To test the catalogue and `/readyz` on the generated HTTP URL, assign the domain to `proxy` on port 80, set `PUBLIC_HOST` to the generated hostname, and set `HUB_SSLIP_PREVIEW=1` in Coolify. The API can start without Clerk credentials in this mode. Public requests can read the catalogue and cover images. Account, membership, admin and playback routes are unavailable. Database and Telegram readiness still depend on the normal setup. Enable search engine exclusion for the preview domain in Coolify.
+To test the catalogue and `/readyz` on the generated HTTP URL, assign the domain to `proxy` on port 80 and set `PUBLIC_HOST` to the generated hostname. The Coolify definition automatically enables catalogue preview for an `sslip.io` host and starts the API without Clerk credentials. Public requests can read the catalogue and cover images. Account, membership, admin and playback routes require the HTTPS deployment. Database and Telegram readiness still depend on the normal setup. Enable search engine exclusion for the preview domain in Coolify.
 
-For launch, assign your HTTPS domain to `proxy`, update `PUBLIC_HOST`, remove `HUB_SSLIP_PREVIEW`, and supply the live Clerk key pair for that domain. The same release uses the usual HTTPS origins and production Clerk checks.
+For launch, assign your HTTPS domain to `proxy`, update `PUBLIC_HOST`, and supply the live Clerk key pair for that domain. The same Compose file switches to the standard production checks for a custom hostname.
 
 ### Other outstanding release items
 

@@ -12,8 +12,9 @@ export function validateProductionEnvironment(env,config){
  if(!['localhost','127.0.0.1','::1','postgres','database'].includes(connection.host)&&!(connection.ssl===true||(connection.ssl&&typeof connection.ssl==='object')))throw new ConfigurationError('DATA_BASE_URL must explicitly use provider-supported TLS for an external PostgreSQL server.');
  function origin(name,value){let url;try{url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.origin!==value)throw Error();}catch{throw new ConfigurationError(`${name} must be an exact HTTPS origin without a path or credentials.`);}return url;}
  const publicOrigin=required('PUBLIC_ORIGIN'),publicURL=origin('PUBLIC_ORIGIN',publicOrigin);origin('ADMIN_ORIGIN',config.adminOrigin);
- const sslipPreview=env.HUB_SSLIP_PREVIEW==='1';
- if(sslipPreview&&(!publicURL.hostname.endsWith('.sslip.io')||publicURL.port||config.adminOrigin!==publicOrigin))throw new ConfigurationError('HUB_SSLIP_PREVIEW requires the same generated sslip.io hostname for PUBLIC_ORIGIN and ADMIN_ORIGIN.');
+ const sslipHost=publicURL.hostname.endsWith('.sslip.io');
+ const sslipPreview=env.HUB_SSLIP_PREVIEW==='1'||(env.HUB_SSLIP_PREVIEW==='auto'&&sslipHost);
+ if(sslipPreview&&(!sslipHost||publicURL.port||config.adminOrigin!==publicOrigin))throw new ConfigurationError('HUB_SSLIP_PREVIEW requires the same generated sslip.io hostname for PUBLIC_ORIGIN and ADMIN_ORIGIN.');
  const upstream=required('STREAM_ORIGIN');try{const url=new URL(upstream);if(!['http:','https:'].includes(url.protocol)||!url.hostname||url.username||url.password||url.search||url.hash||url.pathname!=='/')throw Error();}catch{throw new ConfigurationError('STREAM_ORIGIN must be a private HTTP(S) service origin without credentials or a path.');}
  const stream=required('STREAM_SERVICE_TOKEN'),gateway=required('API_GATEWAY_TOKEN');if(stream.length<32||gateway.length<32||stream===gateway)throw new ConfigurationError('STREAM_SERVICE_TOKEN and API_GATEWAY_TOKEN must be independent secrets of at least 32 characters.');
  if(!sslipPreview){

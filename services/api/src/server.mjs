@@ -137,7 +137,7 @@ export function start(){
   if(sync)application.attachSync(sync.state);
   const handler=createAPI({streamOrigin:process.env.STREAM_ORIGIN,streamToken:process.env.STREAM_SERVICE_TOKEN,gatewayToken:process.env.API_GATEWAY_TOKEN,publicOrigin:process.env.PUBLIC_ORIGIN,production,sslipPreview,application});
   const server=http.createServer(handler);server.headersTimeout=10000;server.requestTimeout=15000;server.keepAliveTimeout=5000;server.maxHeadersCount=64;
-  server.listen(Number(process.env.API_PORT||3000),process.env.API_HOST||(production?'0.0.0.0':'127.0.0.1'),()=>console.log(JSON.stringify({event:'api_started'})));
+  server.listen(Number(process.env.API_PORT||3000),process.env.API_HOST||(production?'0.0.0.0':'127.0.0.1'),()=>console.log(JSON.stringify({event:'api_started',...(sslipPreview?{sslipPreview:true}:{})})));
   let shuttingDown=false;
   const shutdown=()=>{if(shuttingDown)return;shuttingDown=true;console.log(JSON.stringify({event:'api_shutdown'}));const closed=new Promise(resolve=>server.close(resolve));server.closeIdleConnections();const force=setTimeout(()=>server.closeAllConnections(),15000);force.unref();void(async()=>{await sync?.close();await closed;await handler.close();clearTimeout(force);process.exit(0);})();};
   process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);return server;

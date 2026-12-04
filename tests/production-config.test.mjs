@@ -6,13 +6,17 @@ import {migrationDatabaseUrl} from '../services/api/src/config.mjs';
 const pair=generateKeyPairSync('rsa',{modulusLength:2048});
 function fixture(){return{env:{DATA_BASE_URL:'postgresql://fixture:fixture@db.example.test/hub?sslmode=verify-full',PUBLIC_ORIGIN:'https://hub.example.test',STREAM_ORIGIN:'http://stream-go:8080',STREAM_SERVICE_TOKEN:'stream-'+ 'a'.repeat(40),API_GATEWAY_TOKEN:'gateway-'+ 'b'.repeat(40),PLAYBACK_PRIVATE_KEY_PATH:'fixture-private.pem',PLAYBACK_PUBLIC_KEY_PATH:'fixture-public.pem'},config:{adminOrigin:'https://hub.example.test',clerkPublishableKey:'pk_live_fixture',clerkSecretKey:'sk_live_fixture',currency:'ETB',timezone:'Africa/Nairobi',sessionUpstreamLimit:2,playbackPrivateKey:pair.privateKey.export({type:'pkcs8',format:'pem'}),playbackPublicKey:pair.publicKey.export({type:'spki',format:'pem'})}};}
 test('production preflight validates secrets/origins/keys without contacting a database',()=>{const{env,config}=fixture();assert.deepEqual(validateProductionEnvironment(env,config),{valid:true,httpsRequired:true,migrationsAutomatic:false,clerkDevelopmentKeys:false});assert.equal(migrationDatabaseUrl(undefined,undefined),undefined);});
-test('only the explicit sslip.io preview can start without Clerk keys',()=>{
+test('Coolify automatically previews sslip.io and requires Clerk keys on a custom domain',()=>{
  const {env,config}=fixture();
  delete config.clerkPublishableKey;
  delete config.clerkSecretKey;
+ env.HUB_SSLIP_PREVIEW='auto';
+ assert.throws(()=>validateProductionEnvironment(env,config),/CLERK_PUBLIC_KEY/);
  env.HUB_SSLIP_PREVIEW='1';
  assert.throws(()=>validateProductionEnvironment(env,config),/HUB_SSLIP_PREVIEW/);
  env.PUBLIC_ORIGIN=config.adminOrigin='https://hub.192.0.2.1.sslip.io';
+ assert.equal(validateProductionEnvironment(env,config).sslipPreview,true);
+ env.HUB_SSLIP_PREVIEW='auto';
  assert.equal(validateProductionEnvironment(env,config).sslipPreview,true);
  delete env.HUB_SSLIP_PREVIEW;
  assert.throws(()=>validateProductionEnvironment(env,config),/CLERK_PUBLIC_KEY/);
