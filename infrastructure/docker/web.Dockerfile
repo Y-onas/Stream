@@ -9,6 +9,7 @@ COPY apps/web apps/web
 COPY apps/admin apps/admin
 RUN ADMIN_BASE=/hub-console/ npm run build
 FROM caddy:2-alpine
+ARG WEB_CADDYFILE=static.Caddyfile
 COPY --from=build /src/apps/web/dist /srv/web
 COPY --from=build /src/apps/admin/dist /srv/admin
-COPY infrastructure/docker/static.Caddyfile /etc/caddy/Caddyfile
+COPY infrastructure/docker/${WEB_CADDYFILE} /etc/caddy/Caddyfile

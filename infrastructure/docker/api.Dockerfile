@@ -7,7 +7,7 @@ COPY apps/admin/package.json apps/admin/package.json
 COPY services/api/package.json services/api/package.json
 RUN npm ci
 COPY services/api services/api
-RUN npx prisma generate --config services/api/prisma.config.ts && npm prune --omit=dev
+RUN node node_modules/prisma/build/index.js generate --config services/api/prisma.config.ts && npm prune --omit=dev
 
 FROM node:22-alpine
 RUN apk add --no-cache ffmpeg openssl
@@ -19,4 +19,5 @@ COPY --chown=node:node scripts/db-migrate.mjs scripts/start-production.mjs scrip
 RUN mkdir -p /app/.local && chown node:node /app/.local
 USER node
 ENV NODE_ENV=production API_HOST=0.0.0.0
+EXPOSE 3000
 CMD ["node","scripts/start-production.mjs"]

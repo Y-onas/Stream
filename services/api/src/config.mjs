@@ -21,6 +21,9 @@ export const applicationConfig=()=>({
   // Existing administrator display names stay in PostgreSQL.
   bootstrapName:'',
   publicOrigin:process.env.PUBLIC_ORIGIN,
+  // Containers without host bind mounts can receive PEMs as runtime variables.
+  playbackPrivateKey:process.env.PLAYBACK_PRIVATE_KEY_PEM||undefined,
+  playbackPublicKey:process.env.PLAYBACK_PUBLIC_KEY_PEM||undefined,
   playbackPrivateKeyPath:process.env.PLAYBACK_PRIVATE_KEY_PATH||fileURLToPath(new URL('.local/playback-private.pem',root)),
   playbackPublicKeyPath:process.env.PLAYBACK_PUBLIC_KEY_PATH||fileURLToPath(new URL('.local/playback-public.pem',root)),
   playbackTTL:Number(process.env.PLAYBACK_GRANT_TTL_SECONDS||300),

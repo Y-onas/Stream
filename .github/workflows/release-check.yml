@@ -1,0 +1,62 @@
+name: Release check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare disposable configuration
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/playback-private.pem" 2>/dev/null
+          openssl pkey -in "$RUNNER_TEMP/playback-private.pem" -pubout -out "$RUNNER_TEMP/playback-public.pem"
+          # These are synthetic keys. Let the image's unprivileged users read them.
+          chmod 644 "$RUNNER_TEMP/playback-private.pem" "$RUNNER_TEMP/playback-public.pem"
+          cat > "$RUNNER_TEMP/hub.env" <<EOF
+          PUBLIC_HOST=hub.example.test
+          DATA_BASE_URL=postgresql://fixture:fixture@db.example.test/hub?sslmode=verify-full
+          TELEGRAM_API_ID=12345
+          TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef
+          TELEGRAM_SOURCE=Release fixture
+          STREAM_SERVICE_TOKEN=fixture-stream-token-012345678901234567
+          API_GATEWAY_TOKEN=fixture-gateway-token-01234567890123456
+          CLERK_PUBLIC_KEY=pk_live_fixture
+          CLERK_SECRET_KEY=sk_live_fixture
+          PLAYBACK_PRIVATE_KEY_PATH=$RUNNER_TEMP/playback-private.pem
+          PLAYBACK_PUBLIC_KEY_PATH=$RUNNER_TEMP/playback-public.pem
+          EOF
+      - name: Validate Compose and build images
+        run: |
+          docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.yaml config --quiet
+          docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml config --quiet
+          docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml build
+          docker build -f infrastructure/docker/web.Dockerfile --build-arg WEB_CADDYFILE=railway.Caddyfile -t hub-railway-web:check .
+      - name: Check production entrypoints and gateway
+        run: |
+          docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml run --rm --no-deps api node scripts/start-production.mjs --check-config
+          docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml run --rm --no-deps stream-go -check-config
+          export PLAYBACK_PUBLIC_KEY_PEM="$(cat "$RUNNER_TEMP/playback-public.pem")"
+          export PLAYBACK_PRIVATE_KEY_PEM="$(cat "$RUNNER_TEMP/playback-private.pem")"
+          docker run --rm --network none --env-file "$RUNNER_TEMP/hub.env" \
+            -e PLAYBACK_PUBLIC_KEY_PEM -e PLAYBACK_PRIVATE_KEY_PEM \
+            -e PUBLIC_ORIGIN=https://hub.example.test -e STREAM_ORIGIN=http://stream-go.railway.internal:8080 \
+            habeshan-hub-api node scripts/start-production.mjs --check-config
+          docker run --rm --network none --env-file "$RUNNER_TEMP/hub.env" --user 0 \
+            --tmpfs /hub-data:rw,mode=700 -e RAILWAY_VOLUME_MOUNT_PATH=/hub-data \
+            -e PLAYBACK_PUBLIC_KEY_PEM -e 'STREAM_LISTEN=[::]:8080' habeshan-hub-stream-go -check-config
+          docker run --rm -e API_GATEWAY_TOKEN=fixture-gateway-token-01234567890123456 hub-railway-web:check caddy validate --config /etc/caddy/Caddyfile
+      - name: Clean up the test stack
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/hub.env" ]; then
+            docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml down --volumes --remove-orphans
+          fi

@@ -30,8 +30,16 @@ services:
     volumes:
       - telegram_session:/sessions
       - catalogue_state:/state
-      - ${PLAYBACK_PUBLIC_KEY_PATH:?required}:/run/secrets/playback-public.pem:ro
-      - ${PLAYBACK_PREVIOUS_KEYS_PATH:-./infrastructure/docker/playback-previous.empty.json}:/run/secrets/playback-previous.json:ro
+      - type: bind
+        source: ${PLAYBACK_PUBLIC_KEY_PATH:?required}
+        target: /run/secrets/playback-public.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PLAYBACK_PREVIOUS_KEYS_PATH:-./infrastructure/docker/playback-previous.empty.json}
+        target: /run/secrets/playback-previous.json
+        read_only: true
+        bind: {create_host_path: false}
     networks: [runtime]
     healthcheck:
       test: [CMD, /usr/local/bin/stream-service, healthcheck]
@@ -64,7 +72,7 @@ services:
       USER_NAME: ${USER_NAME:-}
       APP_TIMEZONE: ${APP_TIMEZONE:-Africa/Nairobi}
       ADMIN_ORIGIN: https://${PUBLIC_HOST:?required}
-      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?required}
       CLERK_JWT_KEY: ${CLERK_JWT_KEY:-}
       CLERK_PUBLIC_KEY: ${CLERK_PUBLIC_KEY:-}
       CLERK_PUBLISHABLE_KEY: ${CLERK_PUBLISHABLE_KEY:-}
@@ -81,9 +89,21 @@ services:
       PLAYBACK_PREVIOUS_KEYS_PATH: /run/secrets/playback-previous.json
       PLAYBACK_CLOCK_TOLERANCE_SECONDS: ${PLAYBACK_CLOCK_TOLERANCE_SECONDS:-30}
     volumes:
-      - ${PLAYBACK_PRIVATE_KEY_PATH:?required}:/run/secrets/playback-private.pem:ro
-      - ${PLAYBACK_PUBLIC_KEY_PATH:?required}:/run/secrets/playback-public.pem:ro
-      - ${PLAYBACK_PREVIOUS_KEYS_PATH:-./infrastructure/docker/playback-previous.empty.json}:/run/secrets/playback-previous.json:ro
+      - type: bind
+        source: ${PLAYBACK_PRIVATE_KEY_PATH:?required}
+        target: /run/secrets/playback-private.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PLAYBACK_PUBLIC_KEY_PATH:?required}
+        target: /run/secrets/playback-public.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PLAYBACK_PREVIOUS_KEYS_PATH:-./infrastructure/docker/playback-previous.empty.json}
+        target: /run/secrets/playback-previous.json
+        read_only: true
+        bind: {create_host_path: false}
     depends_on:
       stream-go: {condition: service_started}
     networks: [runtime]

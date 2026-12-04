@@ -7,6 +7,10 @@
 *.session.json
 *.session.json.*
 *.pem
+*.key
+*.p12
+*.pfx
+/secrets/
 .session-*
 .tools/
 bin/

@@ -1,6 +1,8 @@
 # First production deployment — Habeshan HUB on Hostinger and Coolify
 
-This application has **never been deployed to production**. Earlier reports describe local development and tests, not an existing VPS installation. These instructions prepare a first release alongside the VPS's other projects. No command in this guide was executed on the VPS by the agent.
+Use the shortened `.env.example` as the release settings list. Compose supplies internal ports and service addresses. Use the [Railway guide](railway-deployment.md) for a staging rehearsal with the same API and Go Dockerfiles. For a standalone VPS with ports 80/443 available, `compose.yaml` runs its own Caddy TLS gateway.
+
+These instructions prepare a release alongside the VPS's other projects. Use the public readiness and playback checks after your deployment.
 
 ## 1. Decisions and release blockers
 
@@ -10,15 +12,15 @@ This application has **never been deployed to production**. Earlier reports desc
 - CPU/RAM quotas and media bitrate throttling remain disabled by default as requested. `compose.resources.yaml` is an optional, explicit resource-budget overlay; it does not introduce viewer limits. Do not enable it or change allocations automatically.
 - No source videos/chunks are cached on VPS disk. Persistent storage below is Telegram authorization and catalogue metadata only.
 
-### HTTPS is not yet available
+### Public HTTPS origin
 
-No Coolify URL has been created yet. Coolify's current documentation says its default IP-based **`sslip.io` URLs are HTTP-only** and are not a production TLS solution. Do not change one to `https://` and assume a certificate will issue, and do not disable Secure cookies to compensate. An authorized HTTPS-capable hostname (with the DNS control needed for Clerk production setup) is required before real login, membership or playback. A generated hostname under an already configured owned wildcard, or another authorized hostname supporting trusted TLS, can avoid buying a new domain. Obtaining/configuring it remains a manual prerequisite. [Coolify domains](https://coolify.io/docs/core/networking/domains).
+Use a hostname with trusted HTTPS and the DNS control needed for Clerk production setup. Coolify's default IP-based `sslip.io` URL provides HTTP. A hostname under your existing HTTPS wildcard can work if it satisfies your Clerk settings. [Coolify domains](https://coolify.io/docs/core/networking/domains).
 
 An HTTP-only generated URL may be used to inspect a non-sensitive routing preview, not to collect credentials/payments or launch this application to customers. The production API preflight requires HTTPS origins.
 
 ### Other outstanding release items
 
-1. Local Docker image builds were attempted but the **local Docker daemon was unavailable**. A separate Linux cross-build ran out of local disk space. Images and Linux/container execution still need verification before release; native Windows Go builds/tests passed.
+1. Use the Release check workflow to build the images and run the production entrypoints with disposable settings. The service readiness and playback checks below verify the actual deployment.
 2. The existing OWNER is linked to a Clerk **development** identity and currently has no MFA enrolled. Review the existing Clerk production environment, Google configuration, MFA and recovery before launch. The production preflight rejects development keys. Clerk development/production instances have separate users; changing keys can change the Clerk user ID. Preserve the existing PostgreSQL OWNER row/role and perform a separately authorized, verified identity-association migration if needed. Do not add automatic email-based relinking or create a second OWNER to bypass this check. [Clerk environments](https://clerk.com/docs/guides/development/managing-environments), [Clerk production setup](https://clerk.com/docs/guides/development/deployment/production).
 3. The previously inspected database role can create databases/roles. Arrange least-privilege runtime access and provider network restrictions; no live permissions were changed by this task.
 4. A server-major-compatible, tested database backup/restore is required. The previous local backup test was blocked by a client/server version mismatch; migration tests are not backup verification.
@@ -132,6 +134,8 @@ Coolify UI labels vary by release; the receiving service/port and single Compose
 Use the existing matching key pair if appropriate; do not rotate it accidentally. The existing `node scripts/playback-keys.mjs` creates a pair only when absent and refuses a mismatch. Do not put keys in Git or Docker images. Securely provision the host files selected by the two `PLAYBACK_*_KEY_PATH` settings before creating containers.
 
 On the server, the private file must be readable by API UID **1000**, mode **0600**; the public file must be readable by UID **10001** too, normally **0644**. Change ownership only on the intended Hub files, never recursively on Coolify/shared directories. Parent host directories should remain private. Both mounts are read-only inside containers. The optional previous-key JSON contains public keys only.
+
+Create the PEM files before starting the stack. Compose rejects missing key mount sources so a mistyped path does not create a directory in place of a key file. A normal Compose redeploy replaces old containers and preserves Hub volumes. On a standalone VPS, `docker compose up -d --build --remove-orphans` also removes obsolete containers belonging to this Compose project.
 
 | Compose volume key | Container mount | Writer | Purpose |
 | --- | --- | --- | --- |
@@ -267,4 +271,4 @@ No purchase was made or required by this task. When an authorized domain is avai
 
 ## 15. Local verification record
 
-The [preparation verification report](first-production-verification.md) records exact passed/failed/skipped checks and files changed. Local tests cover runtime validation, both frontend builds, native Go compilation/tests, credential-free Prisma generation, standalone Coolify/optional-resource Compose models, secret boundaries, controlled migrations in a disposable schema and the real production Node entrypoint with a local source stub. The default generated URL, real HTTPS, live VPS container permissions/networking, production Google login and customer devices remain unverified. Docker image builds were blocked by the unavailable local daemon; Linux cross-compilation failed from insufficient local disk space. No load testing, VPS access or deployment occurred.
+The [preparation verification report](first-production-verification.md) records the earlier deployment rehearsal. The [Release check workflow](../.github/workflows/release-check.yml) builds the current containers and validates both Compose configurations, the Railway gateway and production signing-key inputs with disposable settings. Verify public HTTPS, host file permissions, production Google login and actual playback on the deployed resource.

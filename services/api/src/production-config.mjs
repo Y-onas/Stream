@@ -22,7 +22,8 @@ export function validateProductionEnvironment(env,config){
  try{new Intl.DateTimeFormat('en',{timeZone:config.timezone});}catch{throw new ConfigurationError('APP_TIMEZONE must be a valid IANA timezone.');}
  if(!/^[A-Z]{3}$/.test(config.currency||''))throw new ConfigurationError('MEMBERSHIP_CURRENCY must be a three-letter currency code.');
  if(config.bootstrapEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.bootstrapEmail.trim()))throw new ConfigurationError('EMAIL must be a valid first-owner approval email when supplied.');
- required('PLAYBACK_PRIVATE_KEY_PATH');required('PLAYBACK_PUBLIC_KEY_PATH');
- try{if(!createPlaybackGrants(config).configured)throw Error();}catch{throw new ConfigurationError('PLAYBACK_PRIVATE_KEY_PATH, PLAYBACK_PUBLIC_KEY_PATH and optional previous-key settings must identify readable, valid matching signing keys.');}
+ if(env.PLAYBACK_PRIVATE_KEY_PEM)required('PLAYBACK_PRIVATE_KEY_PEM');else required('PLAYBACK_PRIVATE_KEY_PATH');
+ if(env.PLAYBACK_PUBLIC_KEY_PEM)required('PLAYBACK_PUBLIC_KEY_PEM');else required('PLAYBACK_PUBLIC_KEY_PATH');
+ try{if(!createPlaybackGrants(config).configured)throw Error();}catch{throw new ConfigurationError('PLAYBACK_PRIVATE_KEY_PATH / PLAYBACK_PUBLIC_KEY_PATH or the corresponding _PEM variables must supply a valid matching pair. Check optional previous-key settings too.');}
  return {valid:true,httpsRequired:true,migrationsAutomatic:false,clerkDevelopmentKeys:config.clerkPublishableKey.startsWith('pk_test_')};
 }

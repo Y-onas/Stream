@@ -2,8 +2,8 @@
   @adminPages path /hub-console /hub-console/*
   header @adminPages X-Robots-Tag "noindex, nofollow, noarchive"
   respond /healthz 200
-  @legacyAdmin path /admin /admin/*
-  handle @legacyAdmin {
+  @private path /admin /admin/* /internal /internal/*
+  handle @private {
     respond "Not found." 404
   }
   redir /hub-console /hub-console/ 308

@@ -2,6 +2,8 @@
 
 React public and administrator frontends, a Node.js application API using Prisma/PostgreSQL, and the existing Go/gotd Telegram discovery and HTTP Range service. Public browsing stays anonymous. Username/password accounts, qualified video views, membership packages and manual subscription processing now persist in PostgreSQL.
 
+For a shared VPS, deploy the Git repository with `compose.coolify.yaml` and the runtime settings in `.env.example`. For standalone Docker with ports 80 and 443 available, use `compose.yaml`. See the [VPS deployment guide](docs/first-production-deployment.md) or the [Railway deployment guide](docs/railway-deployment.md). The Release check workflow builds the images with disposable settings and checks their production entrypoints.
+
 ## Local Windows setup
 
 Use Node 22.12+ and the existing root `.env`. Keep the exact server variable `DATA_BASE_URL`; never put database or Telegram credentials in a `VITE_` variable. The existing `.env` was preserved.
@@ -44,7 +46,7 @@ For the first shared-Coolify deployment, use **`compose.coolify.yaml` alone**: i
 
 [Implementation, tests and deployment report](docs/module43.md) describes per-video VIP/FREE classification, Node-issued RS256 grants, private Go verification, renewal and monitored active connections. Discovered videos default to VIP. Administrators can mark individual videos Free without changing their visibility. Free videos are public and excluded from VIP Trending. Existing global streaming-access settings are retained as legacy data; per-video policy now controls playback.
 
-Generate server keys before starting the API and Go service; the helper preserves existing keys and never edits `.env`. Production must mount the private key only into Node and the public key into both services. New grants and Range requests always recheck current access. Active connections have a hard lease deadline and periodic revocation checks; this cannot recall bytes already buffered by a browser. Deployed HTTPS/Coolify routing still needs verification on the actual VPS.
+Generate server keys before starting the API and Go service. The helper preserves existing keys and `.env`. Give Node the private key and give both services the matching public key, using read-only mounts on the VPS or Railway's runtime PEM variables. New grants and Range requests always recheck current access. Active connections have a hard lease deadline and periodic revocation checks.
 
 ## Module 4.2 administration
 

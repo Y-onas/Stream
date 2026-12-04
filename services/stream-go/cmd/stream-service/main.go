@@ -349,9 +349,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	publicKey, err := os.ReadFile(env("PLAYBACK_PUBLIC_KEY_PATH", ".local/playback-public.pem"))
-	if err != nil {
-		return config.ValidationError("PLAYBACK_PUBLIC_KEY_PATH must identify a readable public key")
+	publicKey := []byte(os.Getenv("PLAYBACK_PUBLIC_KEY_PEM"))
+	if len(publicKey) == 0 {
+		publicKey, err = os.ReadFile(env("PLAYBACK_PUBLIC_KEY_PATH", ".local/playback-public.pem"))
+		if err != nil {
+			return config.ValidationError("PLAYBACK_PUBLIC_KEY_PATH must identify a readable public key")
+		}
 	}
 	checkInterval, err := time.ParseDuration(env("PLAYBACK_CHECK_INTERVAL", "15s"))
 	if err != nil || checkInterval < time.Second || checkInterval > 15*time.Second {

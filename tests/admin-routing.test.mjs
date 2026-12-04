@@ -57,6 +57,20 @@ test('actual Caddy admin paths, indexing controls, undisclosed legacy routes and
   for(let n=0;n<30&&!running.logs().includes('"status":401');n++)await pause(50);
   assert.ok(running.logs().includes('"status":401'),'The real Caddy access log must be observed');assert.ok(!running.logs().includes(canary),'OAuth URLs, tokens, cookies and referrers must not enter access logs');
  }
+ const railwayPort=await port(),railwayURL=`http://${host}:${railwayPort}`;
+ let railway=await readFile('infrastructure/docker/railway.Caddyfile','utf8');
+ railway=railway.replace(/^\{[\s\S]*?\}\s*/,'').replace(':{$PORT:8080}',`http://${host}:${railwayPort}`)
+  .replaceAll('{$API_GATEWAY_TOKEN}','fixture-gateway-token').replaceAll('{$HUB_API_UPSTREAM:api.railway.internal:3000}',`${host}:${api.address().port}`)
+  .replaceAll('/srv/admin',path.resolve('apps/admin/dist').replaceAll('\\','/')).replaceAll('/srv/web',path.resolve('apps/web/dist').replaceAll('\\','/'))
+  .replace(/root \* (.+)/g,(_,root)=>'root * '+JSON.stringify(root));
+ const railwayServer=await start('railway',railway);await ready(railwayURL,railwayServer.child);
+ await hiddenLegacy(railwayURL);
+ assert.equal((await fetch(railwayURL+'/internal/playback/check')).status,404);
+ assert.deepEqual(await (await fetch(railwayURL+'/readyz')).json(),{ready:true,database:true,telegram:true});
+ assert.equal((await fetch(railwayURL+'/api/admin/config')).status,200);
+ assert.match((await fetch(railwayURL+'/hub-console/login')).headers.get('x-robots-tag'),/noindex/);
+ const railwayRobots=await (await fetch(railwayURL+'/robots.txt')).text();
+ assert.match(railwayRobots,/Disallow: \/api\//);assert.doesNotMatch(railwayRobots,/hub-console|\/admin/);
  if(process.env.RUN_BROWSER_TESTS==='1')await t.test('rendered anonymous dashboard request navigates to the actual login route',async()=>{
   trace('Starting isolated browser');const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',profile=path.join(directory,'browser');
   const child=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});children.push(child);child.on('error',()=>{});
