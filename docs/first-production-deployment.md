@@ -135,7 +135,7 @@ Use the existing matching key pair if appropriate; do not rotate it accidentally
 
 On the server, the private file must be readable by API UID **1000**, mode **0600**; the public file must be readable by UID **10001** too, normally **0644**. Change ownership only on the intended Hub files, never recursively on Coolify/shared directories. Parent host directories should remain private. Both mounts are read-only inside containers. The optional previous-key JSON contains public keys only.
 
-Create the PEM files before starting the stack. Compose rejects missing key mount sources so a mistyped path does not create a directory in place of a key file. A normal Compose redeploy replaces old containers and preserves Hub volumes. On a standalone VPS, `docker compose up -d --build --remove-orphans` also removes obsolete containers belonging to this Compose project.
+Create the PEM files before starting the stack. The Coolify definition uses file-backed Compose secrets for the read-only key files under `/run/secrets`. Enter both `PLAYBACK_*_KEY_PATH` variables manually if Coolify does not detect them. The standalone definition uses read-only bind mounts configured to reject missing source files. A normal Compose redeploy replaces old containers and preserves Hub volumes. On a standalone VPS, `docker compose up -d --build --remove-orphans` also removes obsolete containers belonging to this Compose project.
 
 | Compose volume key | Container mount | Writer | Purpose |
 | --- | --- | --- | --- |

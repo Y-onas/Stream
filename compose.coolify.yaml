@@ -32,16 +32,9 @@ services:
     volumes:
       - telegram_session:/sessions
       - catalogue_state:/state
-      - type: bind
-        source: ${PLAYBACK_PUBLIC_KEY_PATH:?required}
-        target: /run/secrets/playback-public.pem
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${PLAYBACK_PREVIOUS_KEYS_PATH:-./infrastructure/docker/playback-previous.empty.json}
-        target: /run/secrets/playback-previous.json
-        read_only: true
-        bind: {create_host_path: false}
+    secrets:
+      - playback-public.pem
+      - playback-previous.json
     networks: [runtime]
     healthcheck:
       test: [CMD, /usr/local/bin/stream-service, healthcheck]
@@ -90,22 +83,10 @@ services:
       PLAYBACK_KEY_ID: ${PLAYBACK_KEY_ID:-}
       PLAYBACK_PREVIOUS_KEYS_PATH: /run/secrets/playback-previous.json
       PLAYBACK_CLOCK_TOLERANCE_SECONDS: ${PLAYBACK_CLOCK_TOLERANCE_SECONDS:-30}
-    volumes:
-      - type: bind
-        source: ${PLAYBACK_PRIVATE_KEY_PATH:?required}
-        target: /run/secrets/playback-private.pem
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${PLAYBACK_PUBLIC_KEY_PATH:?required}
-        target: /run/secrets/playback-public.pem
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${PLAYBACK_PREVIOUS_KEYS_PATH:-./infrastructure/docker/playback-previous.empty.json}
-        target: /run/secrets/playback-previous.json
-        read_only: true
-        bind: {create_host_path: false}
+    secrets:
+      - playback-private.pem
+      - playback-public.pem
+      - playback-previous.json
     depends_on:
       stream-go: {condition: service_started}
     networks: [runtime]
@@ -156,3 +137,12 @@ volumes:
   catalogue_state:
   caddy_data:
   caddy_config:
+# Required-variable expressions are supported in Compose secret file paths.
+# Coolify rejects those same expressions when they appear in volume sources.
+secrets:
+  playback-private.pem:
+    file: ${PLAYBACK_PRIVATE_KEY_PATH:?required}
+  playback-public.pem:
+    file: ${PLAYBACK_PUBLIC_KEY_PATH:?required}
+  playback-previous.json:
+    file: ${PLAYBACK_PREVIOUS_KEYS_PATH:-./infrastructure/docker/playback-previous.empty.json}
