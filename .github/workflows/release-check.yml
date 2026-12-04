@@ -19,6 +19,7 @@ jobs:
         run: |
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/playback-private.pem" 2>/dev/null
           openssl pkey -in "$RUNNER_TEMP/playback-private.pem" -pubout -out "$RUNNER_TEMP/playback-public.pem"
+          cp infrastructure/docker/playback-previous.empty.json "$RUNNER_TEMP/playback-previous.json"
           # These are synthetic keys. Let the image's unprivileged users read them.
           chmod 644 "$RUNNER_TEMP/playback-private.pem" "$RUNNER_TEMP/playback-public.pem"
           cat > "$RUNNER_TEMP/hub.env" <<EOF
@@ -33,6 +34,7 @@ jobs:
           CLERK_SECRET_KEY=sk_live_fixture
           PLAYBACK_PRIVATE_KEY_PATH=$RUNNER_TEMP/playback-private.pem
           PLAYBACK_PUBLIC_KEY_PATH=$RUNNER_TEMP/playback-public.pem
+          PLAYBACK_PREVIOUS_KEYS_PATH=$RUNNER_TEMP/playback-previous.json
           EOF
       - name: Validate Compose and build images
         run: |
@@ -44,6 +46,7 @@ jobs:
         run: |
           docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml run --rm --no-deps api node scripts/start-production.mjs --check-config
           docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml run --rm --no-deps stream-go -check-config
+          docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml run --rm --no-deps proxy caddy validate --config /etc/caddy/Caddyfile
           export PLAYBACK_PUBLIC_KEY_PEM="$(cat "$RUNNER_TEMP/playback-public.pem")"
           export PLAYBACK_PRIVATE_KEY_PEM="$(cat "$RUNNER_TEMP/playback-private.pem")"
           docker run --rm --network none --env-file "$RUNNER_TEMP/hub.env" \

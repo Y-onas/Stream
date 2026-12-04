@@ -40,7 +40,7 @@ Builds can consume shared CPU/RAM too. Schedule the first build through the oper
 | Public React + admin React (`web`) | `apps/web`, `apps/admin`; `infrastructure/docker/web.Dockerfile` | `npm ci`; `ADMIN_BASE=/hub-console/ npm run build` | Caddy image default command, serving `static.Caddyfile` | 80; `GET /healthz` | No application data; restart unless stopped |
 | Node API (`api`) | `services/api`; `infrastructure/docker/api.Dockerfile` | `npm ci`; locked Prisma Client generation; prune dev dependencies | `node scripts/start-production.mjs` | 3000, bound to `0.0.0.0`; `/livez` is liveness; `/healthz` is DB/Telegram readiness | Signing files mounted read-only; 20-second stop grace, Node drains/cancels work |
 | Telegram + streaming (`stream-go`) | `services/stream-go`; `infrastructure/docker/stream.Dockerfile` | Linux Go builds of `cmd/stream-service` and existing `cmd/stream-discover` | `/usr/local/bin/stream-service` | 8080, bound to `0.0.0.0`; `stream-service healthcheck` probes loopback `/healthz` | `/sessions`, `/state`; UID/GID 10001; 20-second grace, cancellation and orderly shutdown |
-| Hub HTTP gateway (`proxy`) | `infrastructure/docker/Caddyfile.coolify`; Caddy image | No application build | Image default Caddy command | 80; loopback `/healthz` with `Host: $PUBLIC_HOST`, checking its web route | Hub-only proxy; existing Coolify ingress terminates TLS; rotated logs |
+| Hub HTTP gateway (`proxy`) | `infrastructure/docker/proxy.Dockerfile` | Copies `Caddyfile.coolify` into the Caddy image | Image default Caddy command | 80; loopback `/healthz` with `Host: $PUBLIC_HOST`, checking its web route | Hub-only proxy; existing Coolify ingress terminates TLS; rotated logs |
 
 The API Docker build generates Prisma Client without a database URL or network connection to PostgreSQL. Neither frontend requires build-time environment files. Browser requests use same-origin `/api/...`; Clerk's publishable key is fetched from the API. No server secret is a frontend build argument.
 
@@ -101,7 +101,7 @@ Do not rename `DATA_BASE_URL` or Clerk variables. Do not use a second empty data
 | `API_HOST`, `API_PORT` | API | Compose supplies | No | `0.0.0.0`, `3000` |
 | `PLAYBACK_PRIVATE_KEY_PATH` | Host mount/API | Yes | Path; contents secret | Absolute host file path; API sees `/run/secrets/playback-private.pem` |
 | `PLAYBACK_PUBLIC_KEY_PATH` | Host mount/API + Go | Yes | No, public PEM | Absolute matching host file; containers see `/run/secrets/playback-public.pem` |
-| `PLAYBACK_PREVIOUS_KEYS_PATH` | Host mount/API + Go | Optional | No, public keys only | Host JSON key ring; empty selects `infrastructure/docker/playback-previous.empty.json` |
+| `PLAYBACK_PREVIOUS_KEYS_PATH` | Host mount/API + Go | Optional override | No, public keys only | Host JSON key ring. Defaults to `/opt/habeshan-hub/keys/playback-previous.json` in Coolify and the repository's empty key ring in the standalone stack. |
 | `PLAYBACK_KEY_ID` | API + Go | Optional | No | Empty derives matching `kid` from public key |
 | `PLAYBACK_GRANT_TTL_SECONDS` | API | Optional | No | `300`, allowed 30–600 seconds |
 | `PLAYBACK_ISSUER`, `PLAYBACK_AUDIENCE` | API + Go | Optional | No | `habeshan-hub`, `habeshan-stream`; both sides must match |
@@ -135,7 +135,16 @@ Use the existing matching key pair if appropriate; do not rotate it accidentally
 
 On the server, the private file must be readable by API UID **1000**, mode **0600**; the public file must be readable by UID **10001** too, normally **0644**. Change ownership only on the intended Hub files, never recursively on Coolify/shared directories. Parent host directories should remain private. Both mounts are read-only inside containers. The optional previous-key JSON contains public keys only.
 
-Create the PEM files before starting the stack. The Coolify definition uses file-backed Compose secrets for the read-only key files under `/run/secrets`. Enter both `PLAYBACK_*_KEY_PATH` variables manually if Coolify does not detect them. The standalone definition uses read-only bind mounts configured to reject missing source files. A normal Compose redeploy replaces old containers and preserves Hub volumes. On a standalone VPS, `docker compose up -d --build --remove-orphans` also removes obsolete containers belonging to this Compose project.
+Create the PEM files before starting the stack. The Coolify definition uses file-backed Compose secrets for the read-only key files under `/run/secrets`. Enter both `PLAYBACK_*_KEY_PATH` variables manually if Coolify does not detect them. The source files must have absolute paths on the Docker host. For a first release with no retired key, create the empty public key ring from the VPS terminal. Run these commands as root after provisioning the keys directory.
+
+```bash
+if [ ! -e /opt/habeshan-hub/keys/playback-previous.json ]; then
+  printf '%s\n' '{"keys":[]}' > /opt/habeshan-hub/keys/playback-previous.json
+  chmod 644 /opt/habeshan-hub/keys/playback-previous.json
+fi
+```
+
+The standalone definition uses read-only bind mounts configured to reject missing source files. A normal Compose redeploy replaces old containers and preserves Hub volumes. On a standalone VPS, `docker compose up -d --build --remove-orphans` also removes obsolete containers belonging to this Compose project.
 
 | Compose volume key | Container mount | Writer | Purpose |
 | --- | --- | --- | --- |

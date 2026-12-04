@@ -112,14 +112,15 @@ services:
     logging: *logging
   proxy:
     pids_limit: 64
-    image: caddy:2-alpine
+    build:
+      context: .
+      dockerfile: infrastructure/docker/proxy.Dockerfile
     restart: unless-stopped
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST:?required}
       API_GATEWAY_TOKEN: ${API_GATEWAY_TOKEN:?required}
     expose: ['80']
     volumes:
-      - ./infrastructure/docker/Caddyfile.coolify:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on: [web, api]
@@ -145,4 +146,5 @@ secrets:
   playback-public.pem:
     file: ${PLAYBACK_PUBLIC_KEY_PATH:?required}
   playback-previous.json:
-    file: ${PLAYBACK_PREVIOUS_KEYS_PATH:-./infrastructure/docker/playback-previous.empty.json}
+    # The checkout is inside Coolify's helper, not on the Docker host.
+    file: ${PLAYBACK_PREVIOUS_KEYS_PATH:-/opt/habeshan-hub/keys/playback-previous.json}
