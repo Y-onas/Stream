@@ -41,7 +41,7 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
     try{
       const url=new URL(req.url,'http://api.internal');
       const adminRoute=url.pathname==='/api/admin'||url.pathname.startsWith('/api/admin/');
-      if(adminRoute)res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
+      if(adminRoute||application?.config?.sslipFullTest)res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
       // This private endpoint is never exposed by the public reverse proxy.
       if(url.pathname==='/internal/playback/check'){
         if(!equal(String(req.headers.authorization||''),'Bearer '+streamToken))throw new HttpError(401,'Unauthorized');
@@ -76,7 +76,7 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
       if(sslipPreview){
         // HTTP preview serves public catalogue data without opening account or playback endpoints.
         res.setHeader('X-Robots-Tag','noindex, nofollow');
-        if(req.method==='GET'&&url.pathname==='/api/auth/me')return json(res,200,{user:null,csrfToken:null,membership:null});
+        if(req.method==='GET'&&url.pathname==='/api/auth/me')return json(res,200,{user:null,csrfToken:null,membership:null,sslipPreview:true});
         if(req.method!=='GET'||(!previewReads.has(url.pathname)&&!/^\/api\/videos\/[\w-]+(?:\/(?:thumbnail|artwork))?$/.test(url.pathname)))return json(res,403,{code:'PREVIEW_READ_ONLY',message:'This preview supports browsing the catalogue. Sign-in and playback require the production HTTPS site.'});
         delete req.headers.cookie;
         delete req.headers.authorization;
@@ -129,15 +129,20 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
 }
 export function start(){
   const production=process.env.NODE_ENV==='production';
-  const config=applicationConfig(),sslipPreview=production&&validateProductionEnvironment(process.env,config).sslipPreview===true;
+  const config=applicationConfig(),validation=production?validateProductionEnvironment(process.env,config):null;
+  const sslipPreview=validation?.sslipPreview===true,sslipFullTest=validation?.sslipFullTest===true;
   if(sslipPreview)Object.assign(config,{clerkSecretKey:undefined,clerkJwtKey:undefined,clerkPublishableKey:''});
+  if(sslipFullTest){
+    const origin=config.publicOrigin.replace(/^https:/,'http:');
+    Object.assign(config,{publicOrigin:origin,adminOrigin:origin,sslipFullTest:true,clerkJwtKey:undefined});
+  }
   const application=process.env.DATA_BASE_URL?createApplication({db:createDatabase(),config,production}):null;
   if(production&&!application?.playback.grants.configured)throw Error('Playback signing keys are required in production');
   const sync=application?startCatalogueSync({db:application.db,streamOrigin:process.env.STREAM_ORIGIN,streamToken:process.env.STREAM_SERVICE_TOKEN,grantFor:video=>application.playback.internalGrant(video),jobLease:()=>application.playback.metadataLease()}):null;
   if(sync)application.attachSync(sync.state);
-  const handler=createAPI({streamOrigin:process.env.STREAM_ORIGIN,streamToken:process.env.STREAM_SERVICE_TOKEN,gatewayToken:process.env.API_GATEWAY_TOKEN,publicOrigin:process.env.PUBLIC_ORIGIN,production,sslipPreview,application});
+  const handler=createAPI({streamOrigin:process.env.STREAM_ORIGIN,streamToken:process.env.STREAM_SERVICE_TOKEN,gatewayToken:process.env.API_GATEWAY_TOKEN,publicOrigin:config.publicOrigin,production,sslipPreview,application});
   const server=http.createServer(handler);server.headersTimeout=10000;server.requestTimeout=15000;server.keepAliveTimeout=5000;server.maxHeadersCount=64;
-  server.listen(Number(process.env.API_PORT||3000),process.env.API_HOST||(production?'0.0.0.0':'127.0.0.1'),()=>console.log(JSON.stringify({event:'api_started',...(sslipPreview?{sslipPreview:true}:{})})));
+  server.listen(Number(process.env.API_PORT||3000),process.env.API_HOST||(production?'0.0.0.0':'127.0.0.1'),()=>console.log(JSON.stringify({event:'api_started',...(sslipPreview?{sslipPreview:true}:{}),...(sslipFullTest?{sslipFullTest:true}:{})})));
   let shuttingDown=false;
   const shutdown=()=>{if(shuttingDown)return;shuttingDown=true;console.log(JSON.stringify({event:'api_shutdown'}));const closed=new Promise(resolve=>server.close(resolve));server.closeIdleConnections();const force=setTimeout(()=>server.closeAllConnections(),15000);force.unref();void(async()=>{await sync?.close();await closed;await handler.close();clearTimeout(force);process.exit(0);})();};
   process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);return server;

@@ -30,7 +30,7 @@ test('sslip.io preview serves the signed-out catalogue and denies protected rout
  const root=`http://127.0.0.1:${server.address().port}`,headers={'x-gateway-token':gatewayToken,origin:'http://hub.192.0.2.1.sslip.io',cookie:'hh_session=fixture',authorization:'Bearer fixture'};
  assert.equal((await fetch(root+'/api/videos')).status,401);
  assert.equal(await (await fetch(root+'/api/videos',{headers})).text(),'catalogue');
- assert.deepEqual(await (await fetch(root+'/api/auth/me',{headers})).json(),{user:null,csrfToken:null,membership:null});
+ assert.deepEqual(await (await fetch(root+'/api/auth/me',{headers})).json(),{user:null,csrfToken:null,membership:null,sslipPreview:true});
  for(const [method,path] of [['POST','/api/auth/login'],['POST','/api/auth/register'],['POST','/api/playback/authorize'],['HEAD',`/api/playback/${sessionId}/stream`],['GET',`/api/playback/${sessionId}/stream`],['GET','/api/admin/config'],['GET','/api/me/library'],['POST','/api/subscription-requests'],['POST','/api/videos']]){
   const response=await fetch(root+path,{method,headers});
   assert.equal(response.status,403,`${method} ${path}`);

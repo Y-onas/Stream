@@ -1,4 +1,4 @@
-import {HttpError,cookies,hash,isUUID} from './domain.mjs';
+import {HttpError,cookies,sessionTokenHash,isUUID} from './domain.mjs';
 import {createPlaybackGrants} from './playback-grants.mjs';
 import {createPlaybackCapacity,clientLabel,lifecycleUpdate} from './playback-capacity.mjs';
 import {randomUUID} from 'node:crypto';
@@ -67,7 +67,7 @@ export function createPlayback({db,config,production,actor,viewer,settings,now,l
     const access=await checkedPolicy(play,play);
     return{play,access,leaseUntil:+until(play.authorizedUntil,play.reservedUntil,play.expiresAt,play.viewer.expiresAt,access.deadline)};
   }
-  function grantCookie(res,id,value,deadline){const existing=res.getHeader('Set-Cookie')||[];res.setHeader('Set-Cookie',[...(Array.isArray(existing)?existing:[existing]),`hh_playback=${value}; Path=/api/playback/${id}/stream; HttpOnly; SameSite=Strict; Max-Age=${Math.max(0,Math.floor((deadline-now())/1000))}${production?'; Secure':''}`]);}
+  function grantCookie(res,id,value,deadline){const existing=res.getHeader('Set-Cookie')||[];res.setHeader('Set-Cookie',[...(Array.isArray(existing)?existing:[existing]),`hh_playback=${value}; Path=/api/playback/${id}/stream; HttpOnly; SameSite=Strict; Max-Age=${Math.max(0,Math.floor((deadline-now())/1000))}${production&&!config.sslipFullTest?'; Secure':''}`]);}
   async function issue(res,play,video,owner,access){
     const deadline=new Date(Math.floor(+until(access.deadline,play.expiresAt,owner.expiresAt)/1000)*1000),claims={purpose:'playback',vid:video.publicId,sid:play.id,ctx:owner.id,mode:video.accessType,sub:video.accessType==='VIP'?play.userId:`anonymous:${owner.id}`};
     let value;try{value=await grants.sign(claims,deadline);}catch(error){if(error.code==='ACCESS_EXPIRED'){await invalidate(play);grantCookie(res,play.id,'',now());}throw error;}
@@ -130,8 +130,8 @@ export function createPlayback({db,config,production,actor,viewer,settings,now,l
       try{claims=await grants.verify(value);}catch(error){if([401,403].includes(error.status))return reject(error);throw error;}
       if(claims.purpose!=='playback'||claims.sid!==id)return reject(new HttpError(403,'Invalid playback session.','PLAYBACK_GRANT_SCOPE'));
       const current=await state(claims);
-      if(current.play.viewer.tokenHash!==hash(cookies(req).hh_viewer||''))return reject(new HttpError(403,'Playback session does not belong to this browser.','PLAYBACK_GRANT_SCOPE'));
-      if(claims.mode==='VIP'&&current.access.session.tokenHash!==hash(cookies(req).hh_session||''))return reject(denied());
+      if(current.play.viewer.tokenHash!==sessionTokenHash(cookies(req).hh_viewer||'',config))return reject(new HttpError(403,'Playback session does not belong to this browser.','PLAYBACK_GRANT_SCOPE'));
+      if(claims.mode==='VIP'&&current.access.session.tokenHash!==sessionTokenHash(cookies(req).hh_session||'',config))return reject(denied());
       // Charge only a verified, browser-bound session. Invalid traffic behind
       // the same proxy cannot spend this allowance; rotating IPs cannot evade it.
       limit(req,'media',180,60000,`playback:${id}`);

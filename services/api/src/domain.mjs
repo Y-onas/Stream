@@ -4,6 +4,8 @@ const rawScrypt=promisify(scryptCallback);let cryptoWork=0;
 async function scrypt(...args){if(cryptoWork)throw new HttpError(503,'Account security is busy. Please try again shortly.');cryptoWork++;try{return await rawScrypt(...args);}finally{cryptoWork--;}}
 export class HttpError extends Error {constructor(status,message,code){super(message);this.status=status;this.code=code;}}
 export const hash=value=>createHash('sha256').update(value).digest('hex');
+// Test credentials travel over HTTP and must not authenticate on production.
+export const sessionTokenHash=(value,config)=>hash(config.sslipFullTest?`${config.publicOrigin}\0${value}`:value);
 export const token=()=>randomBytes(32).toString('hex');
 export const isUUID=value=>typeof value==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 export const userDTO=user=>({id:user.id,username:user.username,displayName:user.displayName||null,status:user.status,createdAt:user.createdAt});

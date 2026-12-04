@@ -21,6 +21,19 @@ test('Coolify automatically previews sslip.io and requires Clerk keys on a custo
  delete env.HUB_SSLIP_PREVIEW;
  assert.throws(()=>validateProductionEnvironment(env,config),/CLERK_PUBLIC_KEY/);
 });
+test('sslip.io full test mode is opt-in and accepts only Clerk development keys',()=>{
+ const {env,config}=fixture();
+ env.HUB_SSLIP_PREVIEW='auto';
+ env.HUB_SSLIP_FULL_TEST='1';
+ assert.throws(()=>validateProductionEnvironment(env,config),/HUB_SSLIP_FULL_TEST/);
+ env.PUBLIC_ORIGIN=config.adminOrigin='https://hub.192.0.2.1.sslip.io';
+ assert.throws(()=>validateProductionEnvironment(env,config),/Clerk development instance/);
+ config.clerkPublishableKey='pk_test_fixture';
+ config.clerkSecretKey='sk_test_fixture';
+ assert.deepEqual(validateProductionEnvironment(env,config),{valid:true,httpsRequired:false,migrationsAutomatic:false,clerkDevelopmentKeys:true,sslipFullTest:true});
+ config.clerkPublishableKey=config.clerkSecretKey='';
+ assert.equal(validateProductionEnvironment(env,config).sslipFullTest,true);
+});
 test('production preflight reports field names without echoing invalid values',async t=>{
  for(const [name,edit]of [
   ['DATA_BASE_URL',f=>delete f.env.DATA_BASE_URL],

@@ -16,9 +16,11 @@ These instructions prepare a release alongside the VPS's other projects. Use the
 
 Use a hostname with trusted HTTPS and the DNS control needed for Clerk production setup. Coolify's default IP-based `sslip.io` URL provides HTTP. A hostname under your existing HTTPS wildcard can work if it satisfies your Clerk settings. [Coolify domains](https://coolify.io/docs/core/networking/domains).
 
-To test the catalogue and `/readyz` on the generated HTTP URL, assign the domain to `proxy` on port 80 and set `PUBLIC_HOST` to the generated hostname. The Coolify definition automatically enables catalogue preview for an `sslip.io` host and starts the API without Clerk credentials. Public requests can read the catalogue and cover images. Account, membership, admin and playback routes require the HTTPS deployment. Database and Telegram readiness still depend on the normal setup. Enable search engine exclusion for the preview domain in Coolify.
+To test on the generated HTTP URL, assign the domain to `proxy` on port 80 and set `PUBLIC_HOST` to the generated hostname. Coolify automatically starts in catalogue-only mode without Clerk credentials. To test sign-in, membership requests and playback on that same hostname, set `HUB_SSLIP_FULL_TEST=1` in Coolify and redeploy. Use test accounts and test data on this public HTTP URL. For administrator Google sign-in, configure `CLERK_PUBLIC_KEY` and `CLERK_SECRET_KEY` from the same Clerk development instance. The administrator must still be approved in PostgreSQL. [Clerk development instances](https://clerk.com/docs/guides/development/managing-environments#development-instance)
 
-For launch, assign your HTTPS domain to `proxy`, update `PUBLIC_HOST`, and supply the live Clerk key pair for that domain. The same Compose file switches to the standard production checks for a custom hostname.
+The full test mode applies only to `sslip.io`. It retains the usual origin, CSRF, account, membership and playback-grant checks. Its HTTP test sessions use a separate token namespace from production sessions. Confirm startup in the API log with `api_started` and `sslipFullTest: true`.
+
+For launch, assign your HTTPS domain to `proxy`, update `PUBLIC_HOST`, remove `HUB_SSLIP_FULL_TEST`, and supply the live Clerk key pair for that domain. The same Compose file uses the standard production checks for a custom hostname.
 
 ### Other outstanding release items
 
@@ -271,7 +273,7 @@ Restore session/checkpoint backups into the correct stopped Go resource with cor
 | Catalogue belongs to another source | Restore/review source-bound state or provision a separate checkpoint; do not silently discard it |
 | Public 502 | Proxy service/internal port 80, Hub network and service health; do not publish API/Go ports |
 | `/readyz` 503 but containers healthy | Check DB migration/connection and Telegram authorization/discovery/freshness; liveness is not readiness |
-| HTTP generated URL/login failure | Resolve the HTTPS blocker; do not remove Secure cookies or weaken origin checks |
+| HTTP generated URL shows catalogue-only mode | Set `HUB_SSLIP_FULL_TEST=1` for testing and redeploy the current revision. Confirm `sslipFullTest: true` in the API log. |
 | Admin 403 after changing Clerk keys | Verify production instance/user association; preserve the existing OWNER row and require a reviewed verified rebind |
 | Migration error | Read the safe code and private redacted diagnostics; check direct URL/history/permissions; never reset/push |
 | Buffering | Check actual source/browser codecs, network/Telegram conditions and available hardware; no application bitrate throttle is configured |

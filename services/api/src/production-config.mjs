@@ -13,11 +13,15 @@ export function validateProductionEnvironment(env,config){
  function origin(name,value){let url;try{url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.origin!==value)throw Error();}catch{throw new ConfigurationError(`${name} must be an exact HTTPS origin without a path or credentials.`);}return url;}
  const publicOrigin=required('PUBLIC_ORIGIN'),publicURL=origin('PUBLIC_ORIGIN',publicOrigin);origin('ADMIN_ORIGIN',config.adminOrigin);
  const sslipHost=publicURL.hostname.endsWith('.sslip.io');
- const sslipPreview=env.HUB_SSLIP_PREVIEW==='1'||(env.HUB_SSLIP_PREVIEW==='auto'&&sslipHost);
- if(sslipPreview&&(!sslipHost||publicURL.port||config.adminOrigin!==publicOrigin))throw new ConfigurationError('HUB_SSLIP_PREVIEW requires the same generated sslip.io hostname for PUBLIC_ORIGIN and ADMIN_ORIGIN.');
+ const sslipFullTest=env.HUB_SSLIP_FULL_TEST==='1';
+ const sslipPreview=!sslipFullTest&&(env.HUB_SSLIP_PREVIEW==='1'||(env.HUB_SSLIP_PREVIEW==='auto'&&sslipHost));
+ if((sslipPreview||sslipFullTest)&&(!sslipHost||publicURL.port||config.adminOrigin!==publicOrigin))throw new ConfigurationError(`${sslipFullTest?'HUB_SSLIP_FULL_TEST':'HUB_SSLIP_PREVIEW'} requires the same generated sslip.io hostname for PUBLIC_ORIGIN and ADMIN_ORIGIN.`);
  const upstream=required('STREAM_ORIGIN');try{const url=new URL(upstream);if(!['http:','https:'].includes(url.protocol)||!url.hostname||url.username||url.password||url.search||url.hash||url.pathname!=='/')throw Error();}catch{throw new ConfigurationError('STREAM_ORIGIN must be a private HTTP(S) service origin without credentials or a path.');}
  const stream=required('STREAM_SERVICE_TOKEN'),gateway=required('API_GATEWAY_TOKEN');if(stream.length<32||gateway.length<32||stream===gateway)throw new ConfigurationError('STREAM_SERVICE_TOKEN and API_GATEWAY_TOKEN must be independent secrets of at least 32 characters.');
- if(!sslipPreview){
+ const developmentPair=/^pk_test_[A-Za-z0-9+/=_-]+$/.test(config.clerkPublishableKey||'')&&/^sk_test_[A-Za-z0-9+/=_-]+$/.test(config.clerkSecretKey||'');
+ if(sslipFullTest){
+  if((config.clerkPublishableKey||config.clerkSecretKey)&&!developmentPair)throw new ConfigurationError('HUB_SSLIP_FULL_TEST requires CLERK_PUBLIC_KEY and CLERK_SECRET_KEY from a Clerk development instance, or both blank.');
+ }else if(!sslipPreview){
   if(!/^pk_live_[A-Za-z0-9+/=_-]+$/.test(config.clerkPublishableKey||''))throw new ConfigurationError('CLERK_PUBLIC_KEY (or existing CLERK_PUBLISHABLE_KEY alias) must be a production pk_live_ key for production startup.');
   if(!/^sk_live_[A-Za-z0-9+/=_-]+$/.test(config.clerkSecretKey||''))throw new ConfigurationError('CLERK_SECRET_KEY must be a production sk_live_ key for production startup and server-side identity/session checks.');
  }
@@ -30,5 +34,5 @@ export function validateProductionEnvironment(env,config){
  if(env.PLAYBACK_PRIVATE_KEY_PEM)required('PLAYBACK_PRIVATE_KEY_PEM');else required('PLAYBACK_PRIVATE_KEY_PATH');
  if(env.PLAYBACK_PUBLIC_KEY_PEM)required('PLAYBACK_PUBLIC_KEY_PEM');else required('PLAYBACK_PUBLIC_KEY_PATH');
  try{if(!createPlaybackGrants(config).configured)throw Error();}catch{throw new ConfigurationError('PLAYBACK_PRIVATE_KEY_PATH / PLAYBACK_PUBLIC_KEY_PATH or the corresponding _PEM variables must supply a valid matching pair. Check optional previous-key settings too.');}
- return {valid:true,httpsRequired:!sslipPreview,migrationsAutomatic:false,clerkDevelopmentKeys:!sslipPreview&&config.clerkPublishableKey.startsWith('pk_test_'),...(sslipPreview?{sslipPreview:true}:{})};
+ return {valid:true,httpsRequired:!sslipPreview&&!sslipFullTest,migrationsAutomatic:false,clerkDevelopmentKeys:sslipFullTest&&developmentPair,...(sslipPreview?{sslipPreview:true}:{}),...(sslipFullTest?{sslipFullTest:true}:{})};
 }

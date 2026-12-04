@@ -1,6 +1,6 @@
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {Prisma} from './database.mjs';
-import {HttpError,hash,token,userDTO,videoDTO,username,password,hashPassword,verifyPassword,addMonths,supportContact,publicRequest,body,cookies,cookie,send,pager,cursorPage,isUUID} from './domain.mjs';
+import {HttpError,hash,sessionTokenHash,token,userDTO,videoDTO,username,password,hashPassword,verifyPassword,addMonths,supportContact,publicRequest,body,cookies,cookie,send,pager,cursorPage,isUUID} from './domain.mjs';
 import {createAdminAuth} from './admin-auth.mjs';
 import {createSettings,publicSettings} from './settings.mjs';
 import {createAdministration,publicVideoWhere} from './administration.mjs';
@@ -16,6 +16,7 @@ const jsonValue=v=>JSON.parse(JSON.stringify(v));
 const publicMembership=m=>m?{id:m.id,planName:m.planName,activatedAt:m.activatedAt,expiresAt:m.expiresAt,revokedAt:m.revokedAt,status:m.revokedAt?'REVOKED':m.expiresAt<=new Date()?'EXPIRED':'ACTIVE'}:null;
 export function createApplication({db,config,production=false,now=()=>new Date(),adminAuth=createAdminAuth(config,{db})}){
   let contact=supportContact(config.supportUsername);const limits=new Map(),salt=token(),settings=createSettings(db,config);
+  const cookieOptions={production:production&&!config.sslipFullTest};
   const administration=createAdministration({db,config,settings,audit,now});
   new Intl.DateTimeFormat('en',{timeZone:config.timezone}).format(now());
   const snapshot=()=>now();
@@ -40,24 +41,24 @@ export function createApplication({db,config,production=false,now=()=>new Date()
   }
   async function actor(req,res,{required=false,csrf=false,onInvalidSession}={}){
     const raw=cookies(req)[SESSION];let session;
-    if(raw&&/^[a-f0-9]{64}$/.test(raw))session=await db.userSession.findUnique({where:{tokenHash:hash(raw)},include:{user:true}});
+    if(raw&&/^[a-f0-9]{64}$/.test(raw))session=await db.userSession.findUnique({where:{tokenHash:sessionTokenHash(raw,config)},include:{user:true}});
     if(!session||session.expiresAt<=snapshot()||session.user.status!=='ACTIVE'){
       // Only a recognized login cookie AND its matching CSRF token may trigger
       // cleanup of an expired/suspended login's playback. Missing or forged
       // credentials must never revoke another browser's reservation.
       if(session&&csrf&&safeEqual(req.headers['x-csrf-token'],session.csrfToken))await onInvalidSession?.(session);
-      if(raw)cookie(res,SESSION,'',{production,age:0});if(required)throw new HttpError(401,'Please sign in to continue.');return null;
+      if(raw)cookie(res,SESSION,'',{...cookieOptions,age:0});if(required)throw new HttpError(401,'Please sign in to continue.');return null;
     }
     if(csrf&&!safeEqual(req.headers['x-csrf-token'],session.csrfToken))throw new HttpError(403,'Please refresh your session and try again.');
     return session;
   }
-  async function newSession(user,database){const value=token(),csrfToken=token();await database.userSession.create({data:{userId:user.id,tokenHash:hash(value),csrfToken,expiresAt:new Date(+snapshot()+30*86400000)}});return {value,data:{user:userDTO(user),csrfToken}};}
+  async function newSession(user,database){const value=token(),csrfToken=token();await database.userSession.create({data:{userId:user.id,tokenHash:sessionTokenHash(value,config),csrfToken,expiresAt:new Date(+snapshot()+30*86400000)}});return {value,data:{user:userDTO(user),csrfToken}};}
   async function viewer(req,res,{create=false}={}){
     const raw=cookies(req)[VIEWER];let session;
-    if(raw&&/^[a-f0-9]{64}$/.test(raw))session=await db.viewerSession.findUnique({where:{tokenHash:hash(raw)}});
+    if(raw&&/^[a-f0-9]{64}$/.test(raw))session=await db.viewerSession.findUnique({where:{tokenHash:sessionTokenHash(raw,config)}});
     if(session&&session.expiresAt>snapshot())return session;
     if(!create)throw new HttpError(401,'Playback session expired. Start playback again.');
-    const value=token();session=await db.viewerSession.create({data:{tokenHash:hash(value),expiresAt:new Date(+snapshot()+30*86400000)}});cookie(res,VIEWER,value,{production});return session;
+    const value=token();session=await db.viewerSession.create({data:{tokenHash:sessionTokenHash(value,config),expiresAt:new Date(+snapshot()+30*86400000)}});cookie(res,VIEWER,value,cookieOptions);return session;
   }
   async function membership(userId){return db.membership.findFirst({where:{userId,revokedAt:null,expiresAt:{gt:snapshot()}},orderBy:{expiresAt:'desc'}});}
   async function audit(tx,admin,action,targetType,targetId,before,after,extra={}){await tx.adminAuditLog.create({data:{adminId:admin.id,action,targetType,targetId,...extra,...(before?{before:jsonValue(before)}:{}),...(after?{after:jsonValue(after)}:{})}});}
@@ -233,10 +234,10 @@ export function createApplication({db,config,production=false,now=()=>new Date()
         const current=await tx.user.findUnique({where:{id:user.id}});
         if(!current||current.passwordHash!==user.passwordHash)throw new HttpError(401,'Username or password is incorrect.');
         if(current.status!=='ACTIVE')throw new HttpError(403,'This account is suspended. Contact support.');
-        if(previous)await tx.userSession.deleteMany({where:{tokenHash:hash(previous)}});
+        if(previous)await tx.userSession.deleteMany({where:{tokenHash:sessionTokenHash(previous,config)}});
         return newSession(current,tx);
       },{timeout:15000});
-      cookie(res,SESSION,issued.value,{production});send(res,path.endsWith('register')?201:200,issued.data);return true;
+      cookie(res,SESSION,issued.value,cookieOptions);send(res,path.endsWith('register')?201:200,issued.data);return true;
     }
     if(['/api/auth/logout','/api/auth/logout-everywhere','/api/auth/password'].includes(path)&&method==='POST'){
       limit(req,'account-security',8,60000);const session=await actor(req,res,{required:true,csrf:true});let newHash;
@@ -248,7 +249,7 @@ export function createApplication({db,config,production=false,now=()=>new Date()
         await tx.playbackSession.updateMany({where:{...(all?{userId:session.userId}:{accountSessionId:session.id}),revokedAt:null},data:{state:'TERMINATED',revokedAt:snapshot(),authorizedUntil:snapshot(),reservedUntil:snapshot()}});
         await tx.userSession.deleteMany({where:all?{userId:session.userId}:{id:session.id}});
       },{timeout:15000});
-      cookie(res,SESSION,'',{production,age:0});send(res,200,{signedOut:true});return true;
+      cookie(res,SESSION,'',{...cookieOptions,age:0});send(res,200,{signedOut:true});return true;
     }
     if(path==='/api/me/membership'&&isGet){const session=await actor(req,res,{required:true});const history=await db.membership.findMany({where:{userId:session.userId},orderBy:{activatedAt:'desc'}});send(res,200,{current:publicMembership(await membership(session.userId)),history:history.map(publicMembership),requests:(await db.subscriptionRequest.findMany({where:{userId:session.userId},orderBy:{createdAt:'desc'},take:50})).map(r=>publicRequest(r,contact))});return true;}
     if(path==='/api/subscription-requests'&&method==='POST'){limit(req,'requests',15,60000);const session=await actor(req,res,{required:true,csrf:true}),data=await body(req);send(res,201,publicRequest(await newRequest(session.user,data.planId,data.videoId),contact));return true;}

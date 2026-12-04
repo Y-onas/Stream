@@ -32,7 +32,11 @@ function App(){
   else if(path==='/subscribe')content=<SubscribePage/>;
   else content=<Empty title="Page not found"><Link to="/">Return home</Link></Empty>;
   if(path==='/saved'&&(account.loading||!account.user))content=<AccountRequired/>;
-  if(location.protocol==='http:'&&location.hostname.endsWith('.sslip.io')&&['/account','/premium','/subscribe'].includes(path))content=<Empty title="Catalogue preview"><p>Sign-in and membership require the production HTTPS site.</p><Link to="/">Return home</Link></Empty>;
+  if(location.protocol==='http:'&&location.hostname.endsWith('.sslip.io')&&['/account','/premium','/subscribe'].includes(path)){
+    if(account.loading)content=<Empty title="Loading account…"/>;
+    else if(account.error)content=<Empty title="Account service unavailable"><p>{account.error}</p></Empty>;
+    else if(account.sslipPreview)content=<Empty title="Catalogue preview"><p>Sign-in and membership are disabled in catalogue-only mode.</p><Link to="/">Return home</Link></Empty>;
+  }
   if(account.platform?.maintenanceMode)content=<div className="purchase-page"><p className="eyebrow">{account.platform.platformName}</p><h1>Maintenance</h1><p className="muted">{account.platform.maintenanceMessage}</p></div>;
   return <Shell path={path} query={query} setQuery={setQuery}>{account.logoutWarning&&<p className="form-error account-library-error" role="alert">{account.logoutWarning}</p>}{account.libraryError&&account.user&&<p className="form-error account-library-error" role="alert">{account.libraryError}</p>}{content}</Shell>;
 }
