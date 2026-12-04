@@ -52,6 +52,38 @@ type service struct {
 	errors          atomic.Uint64
 }
 
+// Only fixed, operator-facing messages use this type; raw Telegram errors stay redacted.
+type telegramConnectFailure string
+
+func (e telegramConnectFailure) Error() string { return string(e) }
+
+func reconnectReason(err error) string {
+	var known telegramConnectFailure
+	if errors.As(err, &known) {
+		return known.Error()
+	}
+	if rpc, ok := tgerr.As(err); ok {
+		switch rpc.Type {
+		case "AUTH_KEY_DUPLICATED":
+			return "Telegram rejected a session used from multiple locations; sign in with a separate VPS session"
+		case "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED":
+			return "Telegram no longer accepts the saved session; run interactive discovery login again"
+		case "API_ID_INVALID", "API_ID_PUBLISHED_FLOOD":
+			return "Telegram rejected the configured app credentials; check TELEGRAM_API_ID and TELEGRAM_API_HASH"
+		case "CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHAT_FORBIDDEN":
+			return "Telegram denied access to the configured source; check account membership and TELEGRAM_SOURCE"
+		case "FLOOD_WAIT", "FLOOD_PREMIUM_WAIT":
+			return "Telegram asked the service to wait before retrying"
+		}
+		return "Telegram rejected a request"
+	}
+	var network *net.OpError
+	if errors.As(err, &network) {
+		return "Telegram network connection failed; check VPN, firewall, or VPS connectivity"
+	}
+	return streaming.SafeError(err)
+}
+
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -123,12 +155,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer finish()
 	record, ok := st.Videos[sourceKey]
-	if !ok {
-		http.NotFound(w, r)
+	if current == nil || (!ok && !st.InitialComplete) {
+		w.Header().Set("Retry-After", "2")
+		respond(w, http.StatusServiceUnavailable, map[string]string{"message": "Telegram catalogue is not ready; retry shortly"})
 		return
 	}
-	if current == nil {
-		respond(w, 503, map[string]string{"message": "Telegram connection unavailable; retry shortly"})
+	if !ok {
+		http.NotFound(w, r)
 		return
 	}
 	// Informational only: admission is authorized per playback, never by a
@@ -194,7 +227,7 @@ func matches(message tg.MessageClass, source discovery.Source) bool {
 func (s *service) connect(ctx context.Context, cfg config.Config, session, sourceName string) error {
 	storage, err := login.NewStorage(session)
 	if err != nil {
-		return err
+		return telegramConnectFailure("Telegram session storage is unavailable; check the configured path and permissions")
 	}
 	wake := make(chan struct{}, 1)
 	notify := func() {
@@ -239,25 +272,25 @@ func (s *service) connect(ctx context.Context, cfg config.Config, session, sourc
 		defer cancel()
 		status, err := client.Auth().Status(setup)
 		if err != nil {
-			return err
+			return telegramConnectFailure("Telegram session validation failed: " + reconnectReason(err))
 		}
 		if !status.Authorized {
-			return errors.New("saved session is not authorized; run interactive discovery login first")
+			return telegramConnectFailure("saved session is not authorized; run interactive discovery login first")
 		}
 		if status.User == nil {
-			return errors.New("Telegram authentication did not return an account")
+			return telegramConnectFailure("Telegram authentication did not return an account")
 		}
 		sources, err := discovery.Find(setup, client.API(), sourceName)
 		if err != nil {
-			return err
+			return telegramConnectFailure("Telegram source lookup failed: " + reconnectReason(err))
 		}
 		if len(sources) != 1 {
-			return errors.New("source name must uniquely identify one accessible group/channel")
+			return telegramConnectFailure("source name must uniquely identify one accessible group/channel")
 		}
 		source := sources[0]
 		if err = s.store.Update(func(st *catalogue.State) error {
 			if st.Source.ID != 0 && (st.Source.ID != source.Info.ID || st.Source.Kind != source.Info.Kind) {
-				return errors.New("catalogue belongs to another source")
+				return telegramConnectFailure("catalogue belongs to another source")
 			}
 			st.Source = source.Info
 			return nil
@@ -415,7 +448,7 @@ func run() error {
 				result <- err
 				return
 			}
-			slog.Error("telegram_reconnecting", "reason", streaming.SafeError(err), "retrySeconds", delay.Seconds())
+			slog.Error("telegram_reconnecting", "reason", reconnectReason(err), "retrySeconds", delay.Seconds())
 			select {
 			case <-ctx.Done():
 				return

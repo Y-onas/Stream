@@ -8,12 +8,19 @@ import (
 	"errors"
 	"flag"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/gotd/td/tgerr"
+	"streamweb/internal/catalogue"
 	"streamweb/internal/config"
+	"streamweb/internal/playback"
 )
 
 func TestPortConflictFailsBeforeTelegramStarts(t *testing.T) {
@@ -54,5 +61,85 @@ func TestPortConflictFailsBeforeTelegramStarts(t *testing.T) {
 	var invalid config.ValidationError
 	if !errors.As(err, &invalid) || !strings.Contains(invalid.Error(), "STREAM_LISTEN cannot be opened") {
 		t.Fatalf("expected a safe port configuration error, got %v", err)
+	}
+}
+
+func TestVideoMissingFromUnsyncedCatalogueIsRetryable(t *testing.T) {
+	const videoID = "01234567-1234-4234-8234-012345678901"
+	const grantID = "01234567-1234-4234-8234-012345678902"
+	token := strings.Repeat("s", 32)
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	deadline := now.Add(time.Minute)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, http.StatusOK, map[string]any{"key": "channel-123-1", "videoId": videoID, "leaseUntil": deadline.UnixMilli()})
+	}))
+	defer api.Close()
+	verifier, err := playback.New(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: key}), "api", "stream", api.URL+"/internal/playback/check", token, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := jwt.NewWithClaims(jwt.SigningMethodRS256, playback.Claims{VideoID: videoID, Mode: "INTERNAL", Purpose: "probe", RegisteredClaims: jwt.RegisteredClaims{
+		Issuer: "api", Audience: jwt.ClaimStrings{"stream"}, Subject: "media-worker", ID: grantID, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(deadline),
+	}}).SignedString(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                string
+		connected, complete bool
+		status              int
+	}{
+		{"disconnected", false, true, http.StatusServiceUnavailable},
+		{"first sync incomplete", true, false, http.StatusServiceUnavailable},
+		{"absent after complete sync", true, true, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := catalogue.Open(filepath.Join(t.TempDir(), "catalogue.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Update(func(st *catalogue.State) error { st.InitialComplete = tc.complete; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			s := &service{store: store, token: token, authorization: verifier}
+			if tc.connected {
+				s.set(&runtime{})
+			}
+			req := httptest.NewRequest(http.MethodHead, "/internal/videos/"+videoID+"/stream", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("X-Playback-Grant", grant)
+			res := httptest.NewRecorder()
+			s.ServeHTTP(res, req)
+			if res.Code != tc.status {
+				t.Fatalf("got %d, want %d: %s", res.Code, tc.status, res.Body.String())
+			}
+			if tc.status == http.StatusServiceUnavailable && res.Header().Get("Retry-After") == "" {
+				t.Fatal("retryable failures should give the player a retry interval")
+			}
+		})
+	}
+}
+
+func TestReconnectReasonRedactsUntypedErrors(t *testing.T) {
+	const message = "saved session is not authorized; run interactive discovery login first"
+	if got := reconnectReason(telegramConnectFailure(message)); got != message {
+		t.Fatalf("got %q, want %q", got, message)
+	}
+	if got := reconnectReason(errors.New("private source details")); strings.Contains(got, "private") {
+		t.Fatalf("reconnect reason exposed raw details: %q", got)
+	}
+	if got := reconnectReason(tgerr.New(406, "AUTH_KEY_DUPLICATED")); !strings.Contains(got, "separate VPS session") {
+		t.Fatalf("duplicate session should have an actionable reason, got %q", got)
+	}
+	if got := reconnectReason(tgerr.New(400, "SENSITIVE_12345")); strings.Contains(got, "12345") {
+		t.Fatalf("reconnect reason exposed raw Telegram details: %q", got)
 	}
 }
