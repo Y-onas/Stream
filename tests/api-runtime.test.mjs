@@ -16,6 +16,29 @@ test('a canceled opening check releases a lease committed late; canceled renewal
 });
 const streamToken='s'.repeat(40),gatewayToken='g'.repeat(40),videoId='01234567-1234-4234-8234-012345678901',sessionId='01234567-1234-4234-8234-012345678902';
 
+test('sslip.io preview serves the signed-out catalogue and denies protected routes',async t=>{
+ const handled=[];
+ const application={close(){},handle(req,res,url){
+  handled.push(url.pathname);
+  assert.equal(req.headers.cookie,undefined);
+  assert.equal(req.headers.authorization,undefined);
+  res.end('catalogue');return true;
+ }};
+ const handler=createAPI({streamOrigin:'http://unused.test',streamToken,gatewayToken,publicOrigin:'https://hub.192.0.2.1.sslip.io',production:true,sslipPreview:true,application,thumbnails:{close(){}}});
+ const server=http.createServer(handler).listen(0,'127.0.0.1');await once(server,'listening');
+ t.after(async()=>{server.closeAllConnections();server.close();await handler.close();});
+ const root=`http://127.0.0.1:${server.address().port}`,headers={'x-gateway-token':gatewayToken,origin:'http://hub.192.0.2.1.sslip.io',cookie:'hh_session=fixture',authorization:'Bearer fixture'};
+ assert.equal((await fetch(root+'/api/videos')).status,401);
+ assert.equal(await (await fetch(root+'/api/videos',{headers})).text(),'catalogue');
+ assert.deepEqual(await (await fetch(root+'/api/auth/me',{headers})).json(),{user:null,csrfToken:null,membership:null});
+ for(const [method,path] of [['POST','/api/auth/login'],['POST','/api/auth/register'],['POST','/api/playback/authorize'],['HEAD',`/api/playback/${sessionId}/stream`],['GET',`/api/playback/${sessionId}/stream`],['GET','/api/admin/config'],['GET','/api/me/library'],['POST','/api/subscription-requests'],['POST','/api/videos']]){
+  const response=await fetch(root+path,{method,headers});
+  assert.equal(response.status,403,`${method} ${path}`);
+  await response.text();
+ }
+ assert.deepEqual(handled,['/api/videos']);
+});
+
 test('a canceled discovery acquisition releases a reservation that commits after the first cleanup',async()=>{
  let entered,commit,disconnected;const started=new Promise(resolve=>{entered=resolve;}),pending=new Promise(resolve=>{commit=resolve;}),closed=new Promise(resolve=>{disconnected=resolve;});
  let leased=false;const releases=[];

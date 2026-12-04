@@ -13,7 +13,8 @@ import {validateProductionEnvironment,ConfigurationError} from './production-con
 const json=(res,status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body));};
 const unavailable=name=>({available:false,code:'NOT_IMPLEMENTED',message:`${name} requires the application data service.`,items:[]});
 const equal=(a,b)=>Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin,fetcher=(...args)=>fetch(...args),production=false,application=null,thumbnails=createThumbnailService({streamOrigin,streamToken,fetcher,grantFor:video=>application.playback.internalGrant(video),jobLease:()=>application?.playback.metadataLease()})}) {
+const previewReads=new Set(['/api/config','/api/videos','/api/trending']);
+export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin,fetcher=(...args)=>fetch(...args),production=false,sslipPreview=false,application=null,thumbnails=createThumbnailService({streamOrigin,streamToken,fetcher,grantFor:video=>application.playback.internalGrant(video),jobLease:()=>application?.playback.metadataLease()})}) {
   const target=new URL(streamOrigin);
   if(!['http:','https:'].includes(target.protocol)||target.username||target.password)throw Error('Invalid STREAM_ORIGIN');
   if(!streamToken || streamToken.length<32 || (production&&gatewayToken.length<32))throw Error('Missing service authentication');
@@ -39,7 +40,8 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
     const upstream=(path,options={})=>fetcher(new URL(path,target),{...options,headers:{Authorization:`Bearer ${streamToken}`,...options.headers},signal:AbortSignal.any([controller.signal,AbortSignal.timeout(options.timeout||10000)])});
     try{
       const url=new URL(req.url,'http://api.internal');
-      if(url.pathname==='/api/admin'||url.pathname.startsWith('/api/admin/'))res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
+      const adminRoute=url.pathname==='/api/admin'||url.pathname.startsWith('/api/admin/');
+      if(adminRoute)res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
       // This private endpoint is never exposed by the public reverse proxy.
       if(url.pathname==='/internal/playback/check'){
         if(!equal(String(req.headers.authorization||''),'Bearer '+streamToken))throw new HttpError(401,'Unauthorized');
@@ -71,11 +73,19 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
       if(url.pathname==='/livez'&&req.method==='GET')return json(res,200,{alive:true});
       if(url.pathname==='/healthz'&&req.method==='GET'){const ready=await upstream('/readyz');const databaseReady=application?await application.health().catch(()=>false):false;return json(res,ready.ok&&databaseReady?200:503,{ready:ready.ok&&databaseReady,telegram:ready.ok,database:databaseReady});}
       if(gatewayToken&&!equal(String(req.headers['x-gateway-token']||''),gatewayToken))return json(res,401,{message:'Unauthorized'});
+      if(sslipPreview){
+        // HTTP preview serves public catalogue data without opening account or playback endpoints.
+        res.setHeader('X-Robots-Tag','noindex, nofollow');
+        if(req.method==='GET'&&url.pathname==='/api/auth/me')return json(res,200,{user:null,csrfToken:null,membership:null});
+        if(req.method!=='GET'||(!previewReads.has(url.pathname)&&!/^\/api\/videos\/[\w-]+(?:\/(?:thumbnail|artwork))?$/.test(url.pathname)))return json(res,403,{code:'PREVIEW_READ_ONLY',message:'This preview supports browsing the catalogue. Sign-in and playback require the production HTTPS site.'});
+        delete req.headers.cookie;
+        delete req.headers.authorization;
+      }
       const localHost=`127.0.0.1:${req.socket.localPort}`;
       if(!production && publicOrigin && ![new URL(publicOrigin).host,localHost].includes(req.headers.host))return json(res,403,{message:'Unexpected host'});
-      const allowedOrigins=(url.pathname==='/api/admin'||url.pathname.startsWith('/api/admin/'))?[application?.config.adminOrigin||publicOrigin]:[publicOrigin];
-      if((req.headers.origin&&!allowedOrigins.includes(req.headers.origin))||req.headers['sec-fetch-site']==='cross-site'){application?.security?.record('UNTRUSTED_ORIGIN');return json(res,403,{message:'Same-origin access required'});}
-      if(!['GET','HEAD','OPTIONS'].includes(req.method)&&(!req.headers.origin||!allowedOrigins.includes(req.headers.origin))){application?.security?.record('UNTRUSTED_ORIGIN');return json(res,403,{message:'Same-origin access required'});}
+      const allowedOrigin=sslipPreview?publicOrigin.replace(/^https:/,'http:'):adminRoute?(application?.config.adminOrigin||publicOrigin):publicOrigin;
+      if((req.headers.origin&&req.headers.origin!==allowedOrigin)||req.headers['sec-fetch-site']==='cross-site'){application?.security?.record('UNTRUSTED_ORIGIN');return json(res,403,{message:'Same-origin access required'});}
+      if(!['GET','HEAD','OPTIONS'].includes(req.method)&&(!req.headers.origin||req.headers.origin!==allowedOrigin)){application?.security?.record('UNTRUSTED_ORIGIN');return json(res,403,{message:'Same-origin access required'});}
       if(!application)throw new HttpError(503,'The application data service is not configured.');
       const stream=/^\/api\/playback\/([\w-]+)\/stream$/.exec(url.pathname);
       if(!stream){
@@ -119,12 +129,13 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
 }
 export function start(){
   const production=process.env.NODE_ENV==='production';
-  const config=applicationConfig();if(production)validateProductionEnvironment(process.env,config);
+  const config=applicationConfig(),sslipPreview=production&&validateProductionEnvironment(process.env,config).sslipPreview===true;
+  if(sslipPreview)Object.assign(config,{clerkSecretKey:undefined,clerkJwtKey:undefined,clerkPublishableKey:''});
   const application=process.env.DATA_BASE_URL?createApplication({db:createDatabase(),config,production}):null;
   if(production&&!application?.playback.grants.configured)throw Error('Playback signing keys are required in production');
   const sync=application?startCatalogueSync({db:application.db,streamOrigin:process.env.STREAM_ORIGIN,streamToken:process.env.STREAM_SERVICE_TOKEN,grantFor:video=>application.playback.internalGrant(video),jobLease:()=>application.playback.metadataLease()}):null;
   if(sync)application.attachSync(sync.state);
-  const handler=createAPI({streamOrigin:process.env.STREAM_ORIGIN,streamToken:process.env.STREAM_SERVICE_TOKEN,gatewayToken:process.env.API_GATEWAY_TOKEN,publicOrigin:process.env.PUBLIC_ORIGIN,production,application});
+  const handler=createAPI({streamOrigin:process.env.STREAM_ORIGIN,streamToken:process.env.STREAM_SERVICE_TOKEN,gatewayToken:process.env.API_GATEWAY_TOKEN,publicOrigin:process.env.PUBLIC_ORIGIN,production,sslipPreview,application});
   const server=http.createServer(handler);server.headersTimeout=10000;server.requestTimeout=15000;server.keepAliveTimeout=5000;server.maxHeadersCount=64;
   server.listen(Number(process.env.API_PORT||3000),process.env.API_HOST||(production?'0.0.0.0':'127.0.0.1'),()=>console.log(JSON.stringify({event:'api_started'})));
   let shuttingDown=false;
