@@ -22,7 +22,7 @@ test('real Operations page clears failed loading and Refresh/polling update its 
  const interval=window.setInterval;window.setInterval=(fn,ms)=>{if(ms===30000)window.fixturePoll=fn;return interval(fn,ms);};
  let count=0;window.fixtureCalls=0;
  function Harness(){const[revision,setRevision]=useState(0);
- const request=async()=>{window.fixtureCalls=++count;if(count===1)throw Error('Fixture metrics request failed');return {sampledAt:new Date().toISOString(),warnings:[],sessions:count,upstreams:0,metadataWorkers:0,databaseConnections:1,policy:{sessionUpstreamLimit:1},api:{rss:0},requests:{failed:0,total:count,authorizationFailures:0,interrupted:0},go:null,disk:null};};
+ const request=async()=>{window.fixtureCalls=++count;if(count===1)throw Error('Fixture metrics request failed');return {sampledAt:new Date().toISOString(),warnings:[],sessions:count,upstreams:0,metadataWorkers:0,databaseConnections:1,policy:{sessionUpstreamLimit:1},api:{rss:0,io:{readBytes:1048576,writeBytes:2097152}},requests:{failed:0,total:count,authorizationFailures:0,interrupted:0},go:{container:{readBytes:4194304,writtenBytes:3145728}},disk:null};};
  return <AdminContext.Provider value={{request,revision}}><DashboardFrame admin={{role:'OWNER',mfaEnabled:true,name:'Fixture',email:'fixture@example.test'}} routes={[['/operations','Operations']]} base='/hub-console' path='/operations' title='Operations' onNavigate={()=>{}} onRefresh={()=>setRevision(v=>v+1)}><Operations/></DashboardFrame></AdminContext.Provider>;}
  createRoot(document.getElementById('root')).render(<Harness/>);
  `);
@@ -46,5 +46,7 @@ test('real Operations page clears failed loading and Refresh/polling update its 
  await wait(()=>evaluate('window.fixtureCalls===2&&document.body.innerText.includes("Updated")'));
  const sessions='[...document.querySelectorAll("dt")].find(el=>el.textContent==="Active playback sessions")?.nextElementSibling.textContent';
  assert.equal(await evaluate(sessions),'2');assert.equal(await evaluate('document.body.innerText.includes("Fixture metrics request failed")'),false);
+ assert.equal(await evaluate('document.body.innerText.includes("API read 1.0 MB; wrote 2.0 MB.")'),true);
+ assert.equal(await evaluate('[...document.querySelectorAll("dt")].find(el=>el.textContent==="Container disk read / write")?.nextElementSibling.textContent'),'4.0 MB / 3.0 MB');
  await evaluate('window.fixturePoll()');await wait(()=>evaluate('window.fixtureCalls===3'));assert.equal(await evaluate(sessions),'3');
 });

@@ -114,7 +114,15 @@ export function createPlayback({db,config,production,actor,viewer,settings,now,l
   return{grants,policy,state,load,capacity,invalidate,metadataLease:()=>capacity.metadata(randomUUID()),
     authorize,
     async renew(req,res,id){const {play,owner}=await owned(req,res,id);try{return await issue(res,play,play.video,owner,await checkedPolicy(play));}catch(error){if([403,404,410].includes(error.status))grantCookie(res,id,'',now());throw error;}},
-    async disconnect(req,res,id){const {play}=await owned(req,res,id);if(['PAUSED','DISCONNECTED'].includes(play.state))return {disconnected:true};await db.playbackSession.updateMany({where:{id:play.id,state:{not:'PAUSED'},lastHeartbeatAt:play.lastHeartbeatAt,revokedAt:null,reservedUntil:{gt:now()}},data:lifecycleUpdate(play,'DISCONNECTED',now())});return {disconnected:true};},
+    async disconnect(req,res,id){
+      const {play}=await owned(req,res,id);if(['PAUSED','DISCONNECTED'].includes(play.state))return {disconnected:true};
+      await db.$transaction(async tx=>{
+        // Disconnect recovery also extends a reservation; use admission's
+        // account lock and recheck its deadline after waiting for that lock.
+        const at=play.accessType==='VIP'?await capacity.lockVIP(tx,play.userId):now();
+        await tx.playbackSession.updateMany({where:{id:play.id,state:{notIn:['PAUSED','DISCONNECTED','EXPIRED','TERMINATED']},lastHeartbeatAt:play.lastHeartbeatAt,revokedAt:null,reservedUntil:{gt:at},expiresAt:{gt:at}},data:lifecycleUpdate(play,'DISCONNECTED',at)});
+      },{timeout:10000});return {disconnected:true};
+    },
     async terminate(req,res,id){const {play}=await owned(req,res,id);await db.playbackSession.update({where:{id:play.id},data:{state:'TERMINATED',revokedAt:now(),authorizedUntil:now(),reservedUntil:now()}});grantCookie(res,id,'',now());return {terminated:true};},
     async stream(req,res,id){
       const reject=error=>{limit(req,'media-invalid',180,60000);throw error;};

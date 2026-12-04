@@ -19,7 +19,8 @@ test('media authorization and initial upstream work are bounded; open bodies rel
  // promises. This is not a source/load/throughput test.
  const authorized=deferred(),authorizationStarted=deferred(),upstreamReady=deferred(),upstreamStarted=deferred();
  let authorizations=0,upstreams=0;
- const application={config:{},close(){},handle:async(req,res)=>{res.end('{}');return true;},playback:{introspect:async()=>({key:'fixture',videoId:sessionId,leaseUntil:Date.now()+60000}),async stream(){if(++authorizations===32)authorizationStarted.resolve();await authorized.promise;return {grant:'fixture',videoId:sessionId};}}};
+ const totals={total:0,failed:0,authorizationFailures:0,interrupted:0};
+ const application={config:{},operations:{requests:totals,setGoProbe(){}},close(){},handle:async(req,res)=>{res.end('{}');return true;},playback:{introspect:async()=>({key:'fixture',videoId:sessionId,leaseUntil:Date.now()+60000}),async stream(){if(++authorizations===32)authorizationStarted.resolve();await authorized.promise;return {grant:'fixture',videoId:sessionId};}}};
  const fetcher=async(url,{signal})=>{
   if(++upstreams===32)upstreamStarted.resolve();await upstreamReady.promise;
   return new Response(new ReadableStream({start(controller){controller.enqueue(new Uint8Array([1]));signal.addEventListener('abort',()=>controller.error(signal.reason),{once:true});}}),{headers:{'Content-Length':'2','Content-Type':'video/mp4'}});
@@ -29,15 +30,18 @@ test('media authorization and initial upstream work are bounded; open bodies rel
  const opening=Array.from({length:32},()=>get(`/api/playback/${sessionId}/stream`));
  await authorizationStarted.promise;
  let probe=await get('/api/probe');assert.equal(probe.status,503);await probe.text();assert.equal(upstreams,0);
+ assert.equal(totals.total,1);assert.equal(totals.failed,1);
  // Opening Go streams require a callback into Node. Starving that independent
  // control path with public startups would cause every startup in a burst to fail.
  const check=await fetch(`http://127.0.0.1:${server.address().port}/internal/playback/check`,{method:'POST',headers:{Authorization:'Bearer '+streamToken,'Content-Type':'application/json'},body:JSON.stringify({grant:'fixture',reservationId:sessionId})});
  assert.equal(check.status,200);await check.json();
  authorized.resolve();await upstreamStarted.promise;
  probe=await get('/api/probe');assert.equal(probe.status,503);await probe.text();
+ assert.equal(totals.total,3);assert.equal(totals.failed,2);
  upstreamReady.resolve();
  for(const response of await Promise.all(opening)){assert.equal(response.status,200);const reader=response.body.getReader();bodies.push(reader);assert.equal((await reader.read()).value[0],1);}
  probe=await get('/api/probe');assert.equal(probe.status,200);await probe.text();
+ assert.equal(totals.total,4);assert.equal(totals.failed,2);
  assert.equal(authorizations,32);assert.equal(upstreams,32);
 });
 

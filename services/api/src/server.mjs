@@ -23,6 +23,9 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
   const logTimer=setInterval(()=>console.log(JSON.stringify({event:'api_request_totals',...totals})),60000);logTimer.unref();
   const publicWork={active:0},privateWork={active:0};
   const handler=async(req,res)=>{
+    // Rejections are real operational failures too. Attach accounting before
+    // admission, while charging permits only to work that is actually admitted.
+    let finished=false;res.on('finish',()=>{finished=true;totals.total++;if(res.statusCode>=400)totals.failed++;if([401,403].includes(res.statusCode))totals.authorizationFailures++;});res.on('close',()=>{if(!finished){totals.total++;totals.failed++;totals.interrupted++;}});
     // Bound setup/control work, including media authorization and opening its
     // upstream. A disconnected socket does not imply its DB work has stopped.
     // Media releases its permit before body relay, never for the whole playback.
@@ -32,7 +35,6 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
     const work=trustedCallback?privateWork:publicWork;
     if(work.active>=32)return json(res,503,{message:'Application requests are temporarily busy. Please retry shortly.'});
     work.active++;let released=false;const release=()=>{if(!released){released=true;work.active--;}};
-    let finished=false;res.on('finish',()=>{finished=true;totals.total++;if(res.statusCode>=400)totals.failed++;if([401,403].includes(res.statusCode))totals.authorizationFailures++;});res.on('close',()=>{if(!finished){totals.total++;totals.failed++;totals.interrupted++;}});
     const controller=new AbortController();res.on('close',()=>controller.abort());
     const upstream=(path,options={})=>fetcher(new URL(path,target),{...options,headers:{Authorization:`Bearer ${streamToken}`,...options.headers},signal:AbortSignal.any([controller.signal,AbortSignal.timeout(options.timeout||10000)])});
     try{

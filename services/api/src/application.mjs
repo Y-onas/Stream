@@ -117,7 +117,16 @@ export function createApplication({db,config,production=false,now=()=>new Date()
       const play=await db.playbackSession.findUnique({where:{id}});if(play?.viewerId===owner.id&&play.accountSessionId===stale.id)await playbackAuth.invalidate(play);
     }}),platform=await settings.get();let deniedPlay;
     try{return await db.$transaction(async tx=>{
-      const play=await playbackAuth.load(tx,id,true),at=snapshot();
+      // Admission and every VIP reservation extension take the account lock
+      // before the playback-row lock. Otherwise a heartbeat could revive an
+      // expired slot after admission has already reused it. Only inspect a
+      // session owned by this viewer/login before choosing the lock scope.
+      let reservationAt;
+      if(accountSession){
+        const vip=await tx.playbackSession.findFirst({where:{id,viewerId:owner.id,accountSessionId:accountSession.id,accessType:'VIP'},select:{userId:true}});
+        if(vip)reservationAt=await playbackAuth.capacity.lockVIP(tx,vip.userId);
+      }
+      const play=await playbackAuth.load(tx,id,true),at=reservationAt??snapshot();
       if(!play||play.viewerId!==owner.id||play.expiresAt<=at||play.revokedAt||["EXPIRED","TERMINATED"].includes(play.state)||!play.reservedUntil||play.reservedUntil<=at||!play.authorizedUntil||play.authorizedUntil<=at)throw new HttpError(404,'Playback session not found or expired.');
       if(play.accountSessionId&&accountSession?.id!==play.accountSessionId)throw new HttpError(403,'Playback session does not belong to this account.');
       try{

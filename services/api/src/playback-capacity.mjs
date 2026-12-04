@@ -27,9 +27,12 @@ export function createPlaybackCapacity({db,config,production,now}){
   const [clock]=await tx.$queryRaw`WITH setup AS MATERIALIZED (SELECT set_config('lock_timeout','3s',true)),gate AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtext(${`${db.appSchema||'public'}:${scope}`}))::text FROM setup) SELECT clock_timestamp() AS at FROM gate`;
   return production?clock.at:now();
  }
+ async function lockVIP(tx,userId){
+  if(!isUUID(userId))throw new HttpError(400,'VIP playback requires an account.');
+  return clock(tx,`vip-playback:${userId}`);
+ }
  async function reserve(tx,data){
-  if(data.accessType==='VIP'&&!isUUID(data.userId))throw new HttpError(400,'VIP playback requires an account.');
-  const at=await clock(tx,data.accessType==='VIP'?`vip-playback:${data.userId}`:null);
+  const at=data.accessType==='VIP'?await lockVIP(tx,data.userId):await clock(tx,null);
   const [created]=await tx.$queryRaw`WITH totals AS (
     SELECT count(*) AS vip FROM ${table('hh_playback_sessions')}
     WHERE ${data.accessType}='VIP' AND "userId"=${data.userId}::uuid AND "accessType"='VIP'
@@ -96,5 +99,5 @@ export function createPlaybackCapacity({db,config,production,now}){
   await db.$transaction(async tx=>{const at=await clock(tx,'metadata-worker');if(await tx.upstreamLease.count({where:{kind:'METADATA',expiresAt:{gt:at}}}))throw workBusy();await tx.upstreamLease.create({data:{id,contextId:'metadata',kind:'METADATA',expiresAt:new Date(+at+180000)}});},{timeout:10000});
   return async()=>{await db.upstreamLease.deleteMany({where:{id}});};
  }
- return {reserve,upstream,discovery,metadata,cleanup,active:activePlayback,async release(id){if(!isUUID(id))throw new HttpError(400,'Invalid upstream reservation.');await db.upstreamLease.deleteMany({where:{id}});return {released:true};}};
+ return {reserve,lockVIP,upstream,discovery,metadata,cleanup,active:activePlayback,async release(id){if(!isUUID(id))throw new HttpError(400,'Invalid upstream reservation.');await db.upstreamLease.deleteMany({where:{id}});return {released:true};}};
 }
