@@ -10,7 +10,7 @@ import {once} from 'node:events';
 import {spawn,execFileSync} from 'node:child_process';
 const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',ffmpeg=process.env.FFMPEG_PATH||path.resolve('.tools/ffmpeg/bin/ffmpeg.exe');
 
-test('real browser coalesces +10s taps and recovers transient Range failures at the requested time',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome)||!existsSync(ffmpeg),timeout:90000},async t=>{
+test('real browser over HTTP coalesces +10s taps and recovers transient Range failures at the requested time',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome)||!existsSync(ffmpeg),timeout:90000},async t=>{
  const directory=await mkdtemp(path.join(tmpdir(),'hh-seeking-')),clip=path.join(directory,'fixture.mp4'),profile=path.join(directory,'browser');
  let child;t.after(async()=>{child?.kill();await new Promise(resolve=>setTimeout(resolve,500));assert.ok(path.resolve(directory).startsWith(path.resolve(tmpdir())+path.sep));await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
  // Test-only synthetic media; production originals are never transcoded/cached.
@@ -44,15 +44,17 @@ test('real browser coalesces +10s taps and recovers transient Range failures at 
   }catch{if(!res.headersSent)res.statusCode=500;res.end();}
  });
  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
- child=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--autoplay-policy=no-user-gesture-required','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
+ const hostname='hh-seeking.test',origin=`http://${hostname}:${server.address().port}`;
+ child=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--no-proxy-server',`--host-resolver-rules=MAP ${hostname} 127.0.0.1`,'--autoplay-policy=no-user-gesture-required','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
  const wait=async(check,label)=>{for(let n=0;n<300;n++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}assert.fail(label||'seeking condition timed out');};
  let debugPort;await wait(async()=>{try{debugPort=Number((await readFile(path.join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);return debugPort>0;}catch{return false;}});
  const pages=await(await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json(),socket=new WebSocket(pages.find(page=>page.type==='page').webSocketDebuggerUrl);await once(socket,'open');t.after(()=>socket.close());let next=0;const pending=new Map();
  socket.addEventListener('message',event=>{const data=JSON.parse(event.data);if(data.id){const task=pending.get(data.id);pending.delete(data.id);data.error?task.reject(Error(data.error.message)):task.resolve(data.result);}});
  const cdp=(method,params={})=>new Promise((resolve,reject)=>{const id=++next;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
  const evaluate=async expression=>{const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});assert.equal(result.exceptionDetails,undefined);return result.result.value;};
- await cdp('Page.enable');await cdp('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/video/${video.id}`});
+ await cdp('Page.enable');await cdp('Page.navigate',{url:`${origin}/video/${video.id}`});
  await wait(()=>evaluate('!!document.querySelector("video")&&document.querySelectorAll(".player-skip").length===2&&[...document.querySelectorAll(".player-skip")].every(button=>!button.disabled)'),'initial metadata');
+ assert.equal(await evaluate('window.isSecureContext'),false);
  await evaluate('window.seekingFixture=document.querySelector("video");window.seekingFixture.pause();window.seekingFixture.currentTime=0;window.actualSeeks=0;window.seekingFixture.addEventListener("seeking",()=>window.actualSeeks++);true');
  getFailures=2;headFailures=1;
  await evaluate('(()=>{const next=[...document.querySelectorAll(".player-skip")].find(button=>button.dataset.seek==="forward");for(let n=0;n<8;n++)next.click();return true;})()');

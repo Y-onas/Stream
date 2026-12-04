@@ -10,7 +10,7 @@ import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 
 const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe';
-test('real browser: silent VIP authorization, renewal, denial and navigation cleanup',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome),timeout:90000},async t=>{
+test('real browser over HTTP: silent VIP authorization, renewal, denial and navigation cleanup',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome),timeout:90000},async t=>{
  const active=new Set(),events=[],userId=randomUUID();let delayNext=false,shortGrant=true,entitled=true,signedIn=true,accountFailure=false,denial=null,renewalDenial=null,accountRequests=0,renewals=0,mediaRequests=0,holdLibrary=false,heldLibrary=null;
  t.after(()=>heldLibrary?.());
  const membership={id:randomUUID(),status:'ACTIVE',expiresAt:new Date(Date.now()+3600000).toISOString()};
@@ -56,7 +56,8 @@ test('real browser: silent VIP authorization, renewal, denial and navigation cle
  });
  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
  const profile=await mkdtemp(path.join(tmpdir(),'hh-navigation-'));
- const child=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
+ const hostname='hh-playback.test',origin=`http://${hostname}:${server.address().port}`;
+ const child=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--no-proxy-server',`--host-resolver-rules=MAP ${hostname} 127.0.0.1`,'--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
  t.after(async()=>{child.kill();await new Promise(resolve=>setTimeout(resolve,500));assert.ok(path.resolve(profile).startsWith(path.resolve(tmpdir())+path.sep));await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
  const wait=async check=>{for(let n=0;n<150;n++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}assert.fail('Browser navigation condition timed out');};
  let debugPort;await wait(async()=>{try{debugPort=Number((await readFile(path.join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);return debugPort>0;}catch{return false;}});
@@ -65,8 +66,10 @@ test('real browser: silent VIP authorization, renewal, denial and navigation cle
  const cdp=(method,params={})=>new Promise((resolve,reject)=>{const id=++next;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
  const evaluate=async expression=>{const result=await cdp('Runtime.evaluate',{expression,returnByValue:true});assert.equal(result.exceptionDetails,undefined);return result.result.value;};
  const click=async selector=>{await wait(()=>evaluate(`!!document.querySelector(${JSON.stringify(selector)})`));return evaluate(`(()=>{const link=document.querySelector(${JSON.stringify(selector)});if(!link)return false;link.click();return true;})()`);};
- await cdp('Page.enable');await cdp('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+ await cdp('Page.enable');await cdp('Page.navigate',{url:origin+'/'});
  await wait(()=>evaluate(`!!document.querySelector('a[href="/video/${videos[0].id}"]')`));
+ assert.equal(await evaluate('window.isSecureContext'),false);
+ assert.equal(await evaluate('typeof crypto.randomUUID'),'undefined');
  const initialAccountRequests=accountRequests;delayNext=true;
  for(const [index,video]of videos.entries()){
   assert.equal(await click(`a[href="/video/${video.id}"]`),true);await wait(()=>active.size===1);
@@ -99,7 +102,7 @@ test('real browser: silent VIP authorization, renewal, denial and navigation cle
  assert.equal(active.size,1);await cdp('Page.navigate',{url:'about:blank'});await wait(()=>active.size===0);
  assert.equal(events.filter(event=>event.type==='terminate').length,6);
  // Reload restores the authenticated account; playback still opens directly.
- await cdp('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/video/${videos[0].id}`});
+ await cdp('Page.navigate',{url:`${origin}/video/${videos[0].id}`});
  await wait(()=>evaluate('!!document.querySelector("video")'));
  assert.equal(await evaluate('!!document.querySelector(".membership-gate")'),false);
  assert.equal(await click('a.back-link'),true);await wait(()=>active.size===0);
@@ -155,7 +158,8 @@ test('real browser: silent VIP authorization, renewal, denial and navigation cle
  assert.equal(await evaluate('!!document.querySelector("video")'),false);await new Promise(resolve=>setTimeout(resolve,200));assert.equal(mediaRequests,guestMedia);assert.equal(events.filter(event=>event.type==='authorize').length,guestAuthorizations);
  assert.equal(await click('a.back-link'),true);
  const free={...videos[0],id:randomUUID(),title:'Public Free fixture',accessType:'FREE'};videos.push(free);
- await cdp('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/video/${free.id}`});await wait(()=>evaluate('!!document.querySelector("video")'));
+ await cdp('Page.navigate',{url:`${origin}/video/${free.id}`});await wait(()=>evaluate('!!document.querySelector("video")'));
  assert.equal(await evaluate('!!document.querySelector(".membership-gate")'),false);
  assert.equal(await click('a.back-link'),true);await wait(()=>active.size===0);
+ for(const event of events.filter(event=>event.type==='authorize'))assert.match(event.requestId,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
 });
