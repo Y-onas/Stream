@@ -1,8 +1,8 @@
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {Prisma} from './database.mjs';
-import {HttpError,hash,sessionTokenHash,token,userDTO,videoDTO,username,password,hashPassword,verifyPassword,addMonths,supportContact,publicRequest,body,cookies,cookie,send,pager,cursorPage,isUUID} from './domain.mjs';
+import {HttpError,hash,sessionTokenHash,token,userDTO,videoDTO,username,password,hashPassword,verifyPassword,addMonths,publicRequest,body,cookies,cookie,send,pager,cursorPage,isUUID} from './domain.mjs';
 import {createAdminAuth} from './admin-auth.mjs';
-import {createSettings,publicSettings} from './settings.mjs';
+import {activeSupportContacts,createSettings,publicSettings} from './settings.mjs';
 import {createAdministration,publicVideoWhere} from './administration.mjs';
 import {createPlayback} from './playback.mjs';
 import {lifecycleUpdate} from './playback-capacity.mjs';
@@ -19,7 +19,7 @@ const withViewCount={_count:{select:{views:true}}};
 const jsonValue=v=>JSON.parse(JSON.stringify(v));
 const publicMembership=m=>m?{id:m.id,planName:m.planName,activatedAt:m.activatedAt,expiresAt:m.expiresAt,revokedAt:m.revokedAt,status:m.revokedAt?'REVOKED':m.expiresAt<=new Date()?'EXPIRED':'ACTIVE'}:null;
 export function createApplication({db,config,production=false,now=()=>new Date(),adminAuth=createAdminAuth(config,{db})}){
-  let contact=supportContact(config.supportUsername);const limits=new Map(),salt=token(),settings=createSettings(db,config);
+  const limits=new Map(),salt=token(),settings=createSettings(db,config);
   const cookieOptions={production:production&&!config.sslipFullTest};
   const administration=createAdministration({db,config,settings,audit,now});
   new Intl.DateTimeFormat('en',{timeZone:config.timezone}).format(now());
@@ -186,7 +186,8 @@ export function createApplication({db,config,production=false,now=()=>new Date()
   async function handle(req,res,url){
     const path=url.pathname,method=req.method,isGet=method==='GET',adminRoute=path==='/api/admin'||path.startsWith('/api/admin/');
     if(path==='/api/admin/config'&&isGet){send(res,200,{publishableKey:config.clerkPublishableKey,configured:!!config.clerkPublishableKey&&!!config.clerkSecretKey,provider:'google'});return true;}
-    if(!adminRoute){const platform=await settings.get();contact=platform.supportUsername||null;if(path==='/api/config'&&isGet){send(res,200,publicSettings(platform));return true;}if(platform.maintenanceMode&&!['/api/auth/me','/api/auth/login','/api/auth/logout','/api/auth/logout-everywhere','/api/auth/password'].includes(path))throw new HttpError(503,platform.maintenanceMessage,'MAINTENANCE');}
+    const platform=adminRoute?null:await settings.get();
+    if(platform){if(path==='/api/config'&&isGet){send(res,200,publicSettings(platform));return true;}if(platform.maintenanceMode&&!['/api/auth/me','/api/auth/login','/api/auth/logout','/api/auth/logout-everywhere','/api/auth/password'].includes(path))throw new HttpError(503,platform.maintenanceMessage,'MAINTENANCE');}
     if(path==='/api/videos'&&isGet){send(res,200,await catalogue(url));return true;}
     if(path==='/api/trending'&&isGet){send(res,200,await trending(url.searchParams.get('period')||'day'));return true;}
     if(path==='/api/playback/authorize'&&method==='POST'){limit(req,'playback-start',40,60000);const data=await body(req);send(res,201,await playbackAuth.authorize(req,res,data.videoId,data.position??0,data));return true;}
@@ -283,10 +284,10 @@ export function createApplication({db,config,production=false,now=()=>new Date()
       },{timeout:15000});
       cookie(res,SESSION,'',{...cookieOptions,age:0});send(res,200,{signedOut:true});return true;
     }
-    if(path==='/api/me/membership'&&isGet){const session=await actor(req,res,{required:true});const history=await db.membership.findMany({where:{userId:session.userId},orderBy:{activatedAt:'desc'}});send(res,200,{current:publicMembership(await membership(session.userId)),history:history.map(publicMembership),requests:(await db.subscriptionRequest.findMany({where:{userId:session.userId},orderBy:{createdAt:'desc'},take:50})).map(r=>publicRequest(r,contact))});return true;}
-    if(path==='/api/subscription-requests'&&method==='POST'){limit(req,'requests',15,60000);const session=await actor(req,res,{required:true,csrf:true}),data=await body(req);send(res,201,publicRequest(await newRequest(session.user,data.planId,data.videoId),contact));return true;}
+    if(path==='/api/me/membership'&&isGet){const session=await actor(req,res,{required:true}),contacts=activeSupportContacts(platform);const history=await db.membership.findMany({where:{userId:session.userId},orderBy:{activatedAt:'desc'}});send(res,200,{current:publicMembership(await membership(session.userId)),history:history.map(publicMembership),requests:(await db.subscriptionRequest.findMany({where:{userId:session.userId},orderBy:{createdAt:'desc'},take:50})).map(r=>publicRequest(r,contacts))});return true;}
+    if(path==='/api/subscription-requests'&&method==='POST'){limit(req,'requests',15,60000);const session=await actor(req,res,{required:true,csrf:true}),data=await body(req);send(res,201,publicRequest(await newRequest(session.user,data.planId,data.videoId),activeSupportContacts(platform)));return true;}
     const ownRequest=/^\/api\/subscription-requests\/(HH-[A-F0-9]{16})$/.exec(path);
-    if(ownRequest&&isGet){const session=await actor(req,res,{required:true}),record=await db.subscriptionRequest.findFirst({where:{reference:ownRequest[1],userId:session.userId}});if(!record)throw new HttpError(404,'Subscription request not found.');send(res,200,publicRequest(record,contact));return true;}
+    if(ownRequest&&isGet){const session=await actor(req,res,{required:true}),record=await db.subscriptionRequest.findFirst({where:{reference:ownRequest[1],userId:session.userId}});if(!record)throw new HttpError(404,'Subscription request not found.');send(res,200,publicRequest(record,activeSupportContacts(platform)));return true;}
     const playback=/^\/api\/videos\/([\w-]+)\/playback$/.exec(path);
     if(playback&&method==='POST'){limit(req,'playback-start',40,60000);const data=await body(req);send(res,201,await playbackAuth.authorize(req,res,playback[1],data.position??0));return true;}
     const beat=/^\/api\/playback\/([\w-]+)\/heartbeat$/.exec(path);

@@ -28,6 +28,7 @@ test('Module 4.1 PostgreSQL workflow and statistics in an isolated disposable sc
   const adminMigration=await readFile(new URL('../services/api/prisma/migrations/202611020004_admin_management/migration.sql',import.meta.url),'utf8');await control.query(adminMigration.replace('BEGIN;',`BEGIN; SET LOCAL search_path="${schema}";`));
   const accessMigration=await readFile(new URL('../services/api/prisma/migrations/202611020005_playback_access/migration.sql',import.meta.url),'utf8');await control.query(accessMigration.replace('BEGIN;',`BEGIN; SET LOCAL search_path="${schema}";`));
   const lifecycleMigration=await readFile(new URL('../services/api/prisma/migrations/202611020006_session_lifecycle/migration.sql',import.meta.url),'utf8');await control.query(lifecycleMigration.replace('BEGIN;',`BEGIN; SET LOCAL search_path="${schema}";`));
+  const supportMigration=await readFile(new URL('../services/api/prisma/migrations/202611020007_support_contacts/migration.sql',import.meta.url),'utf8');await control.query(supportMigration.replace('BEGIN;',`BEGIN; SET LOCAL search_path="${schema}";`));
   db=createDatabase(process.env.DATA_BASE_URL,{schema});await seedPlans(db,'ETB');
   let clock=new Date('2026-11-02T09:00:00Z');
   const videos=[{id:'channel-99-1',title:'Test shorter video',filename:'shorter.mp4',sizeBytes:1000,mimeType:'video/mp4',uploadedAt:'2026-11-01T00:00:00Z',durationSeconds:900},{id:'channel-99-2',title:'Test longer video',filename:'longer.mkv',sizeBytes:2000,mimeType:'video/x-matroska',uploadedAt:'2026-11-02T00:00:00Z',durationSeconds:3000}];

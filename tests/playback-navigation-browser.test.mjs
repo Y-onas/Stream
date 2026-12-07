@@ -20,6 +20,8 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  const coverPath=`/api/videos/${videos[0].id}/thumbnail`;
  videos[0].thumbnailUrl=`${coverPath}?v=${'a'.repeat(64)}`;
  let coverRequests=0;
+ let supportContacts=[];
+ const requestReference='HH-1234567890ABCDEF',supportMessage=`Help with ${requestReference}`;
  const assets=path.resolve('apps/web/dist');
  const server=http.createServer(async(req,res)=>{
   try{
@@ -28,7 +30,8 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
     res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');
     const send=data=>res.end(JSON.stringify(data));
     if(url.pathname==='/api/auth/me'){accountRequests++;if(accountFailure){res.statusCode=503;return send({message:'Temporary fixture outage.'});}return send({user:signedIn?{id:userId,username:'FixtureViewer'}:null,membership:signedIn&&entitled?membership:null,csrfToken:'fixture'});}
-    if(url.pathname==='/api/config')return send({platformName:'Navigation fixture',registrationOpen:true});
+    if(url.pathname==='/api/config')return send({platformName:'Navigation fixture',registrationOpen:true,supportContacts});
+    if(url.pathname===`/api/subscription-requests/${requestReference}`)return send({reference:requestReference,planName:'Monthly',amountMinor:99000,currency:'ETB',username:'FixtureViewer',status:'PENDING',handoff:{message:supportMessage,contacts:[]}});
     if(url.pathname==='/api/me/library'){
      if(failLibrary){failLibrary=false;res.statusCode=503;return send({message:'Temporary library outage.'});}
      const snapshot={userId,savedIds:[...saved],likedIds:[...liked],counts:{watched:0,liked:liked.size,saved:saved.size},membership:entitled?membership:null};if(holdLibrary){holdLibrary=false;heldLibrary=()=>{send(snapshot);heldLibrary=null;};return;}return send(snapshot);
@@ -204,4 +207,28 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  assert.equal(await evaluate('!!document.querySelector(".membership-gate")'),false);
  assert.equal(await click('a.back-link'),true);await wait(()=>active.size===0);
  for(const event of events.filter(event=>event.type==='authorize'))assert.match(event.requestId,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+
+ signedIn=true;
+ const day={username:'@FixtureDay',displayName:'Day support',hours:'09:00–17:00 EAT',url:'https://t.me/FixtureDay'};
+ const evening={username:'@FixtureEvening',displayName:'Evening support',hours:'17:00–21:00 EAT',url:'https://t.me/FixtureEvening'};
+ supportContacts=[day,evening];
+ const supportLinks=()=>evaluate('[...document.querySelectorAll(".support-options a")].map(a=>({url:a.href,text:a.innerText}))');
+ await cdp('Page.navigate',{url:origin+'/me'});
+ await wait(async()=>(await supportLinks()).length===2);
+ assert.deepEqual((await supportLinks()).map(link=>link.url),[day.url,evening.url]);
+ assert.ok((await supportLinks())[1].text.includes(evening.hours));
+ supportContacts=[evening];
+ await evaluate('dispatchEvent(new Event("focus"))');
+ await wait(async()=>(await supportLinks()).length===1);
+ assert.equal((await supportLinks())[0].url,evening.url);
+ assert.ok((await supportLinks())[0].text.includes('Message support'));
+ await cdp('Page.navigate',{url:`${origin}/subscribe?request=${requestReference}`});
+ await wait(async()=>(await supportLinks()).length===1);
+ const draft=new URL((await supportLinks())[0].url);
+ assert.equal(draft.pathname,'/FixtureEvening');
+ assert.equal(draft.searchParams.get('text'),supportMessage);
+ supportContacts=[];
+ await evaluate('dispatchEvent(new Event("focus"))');
+ await wait(()=>evaluate('document.body.innerText.includes("Telegram support is currently unavailable.")'));
+ assert.deepEqual(await supportLinks(),[]);
 });

@@ -1,6 +1,6 @@
 import {HttpError,body,send,pager,videoDTO,addMonths,isUUID,supportContact} from './domain.mjs';
 import {Prisma} from './database.mjs';
-import {canonicalEmail,settingsDefaults} from './settings.mjs';
+import {canonicalEmail,normalizeSupportContacts,settingsDefaults,supportContacts} from './settings.mjs';
 import {createAnalytics} from './analytics.mjs';
 import {activePlayback} from './playback-capacity.mjs';
 export const publicVideoWhere={available:true,published:true,adminUnavailable:false};
@@ -90,10 +90,31 @@ export function createAdministration({db,config,settings,audit,now}){
     return createAnalytics({db:Object.defineProperty(Object.create(tx),'appSchema',{value:db.appSchema}),settings,now})(url);
    },{timeout:15000});send(res,200,result);return true;
   }
-  if(path==='/api/admin/settings'&&get){owner(admin);const {adminBootstrapAt,...stored}=await settings.get();send(res,200,stored);return true;}
+  if(path==='/api/admin/settings'&&get){owner(admin);const {adminBootstrapAt,...stored}=await settings.get();send(res,200,{...stored,supportContacts:supportContacts(stored)});return true;}
+  if(path==='/api/admin/settings/support-contacts'&&method==='POST'){
+   owner(admin);
+   const data=await body(req),note=reason(data),expected=version(data),contacts=normalizeSupportContacts(data.contacts);
+   const saved=await db.$transaction(async tx=>{
+    const before=await tx.platformSettings.upsert({where:{id:'platform'},create:settingsDefaults(config),update:{}});
+    const changed=await tx.platformSettings.updateMany({where:{id:'platform',version:expected},data:{supportContacts:contacts,version:{increment:1}}});
+    if(!changed.count)throw new HttpError(409,'Settings changed. Close this form and reopen it to get the latest contacts.');
+    await audit(tx,admin,'TELEGRAM_SUPPORT_CHANGED','PlatformSettings','platform',{supportContacts:supportContacts(before)},{supportContacts:contacts},{note});
+    return {version:expected+1,supportContacts:contacts};
+   },{timeout:15000});
+   settings.invalidate();send(res,200,saved);return true;
+  }
   if(path==='/api/admin/settings'&&method==='POST'){
-   owner(admin);const data=await body(req),note=reason(data);version(data);if(typeof data.platformName!=='string'||!data.platformName.trim()||data.platformName.length>80||typeof data.defaultCurrency!=='string'||!/^[A-Z]{3}$/.test(data.defaultCurrency)||!['PUBLIC','SIGNED_IN','MEMBERS'].includes(data.streamingAccess)||typeof data.registrationOpen!=='boolean'||typeof data.maintenanceMode!=='boolean'||typeof data.maintenanceMessage!=='string'||data.maintenanceMessage.length<1||data.maintenanceMessage.length>500||typeof data.timezone!=='string'||typeof data.supportDisplayName!=='string'||data.supportDisplayName.length>80)throw new HttpError(400,'Check the platform settings.');try{new Intl.DateTimeFormat('en',{timeZone:data.timezone}).format(now());}catch{throw new HttpError(400,'Enter a valid IANA timezone.');}let contact;try{contact=supportContact(data.supportUsername||'');}catch{throw new HttpError(400,'Use a direct human Telegram username or t.me account URL.');}
-   const values={platformName:data.platformName.trim(),defaultCurrency:data.defaultCurrency,timezone:data.timezone,registrationOpen:data.registrationOpen,maintenanceMode:data.maintenanceMode,maintenanceMessage:data.maintenanceMessage.trim(),streamingAccess:data.streamingAccess,supportUsername:contact,supportDisplayName:data.supportDisplayName.trim()||null};
+   owner(admin);const data=await body(req),note=reason(data);version(data);if(typeof data.platformName!=='string'||!data.platformName.trim()||data.platformName.length>80||typeof data.defaultCurrency!=='string'||!/^[A-Z]{3}$/.test(data.defaultCurrency)||!['PUBLIC','SIGNED_IN','MEMBERS'].includes(data.streamingAccess)||typeof data.registrationOpen!=='boolean'||typeof data.maintenanceMode!=='boolean'||typeof data.maintenanceMessage!=='string'||data.maintenanceMessage.length<1||data.maintenanceMessage.length>500||typeof data.timezone!=='string')throw new HttpError(400,'Check the platform settings.');try{new Intl.DateTimeFormat('en',{timeZone:data.timezone}).format(now());}catch{throw new HttpError(400,'Enter a valid IANA timezone.');}
+   const values={platformName:data.platformName.trim(),defaultCurrency:data.defaultCurrency,timezone:data.timezone,registrationOpen:data.registrationOpen,maintenanceMode:data.maintenanceMode,maintenanceMessage:data.maintenanceMessage.trim(),streamingAccess:data.streamingAccess};
+   // Retain the legacy setting for older clients and initial setup.
+   if(data.supportUsername!==undefined){
+    if(typeof data.supportUsername!=='string')throw new HttpError(400,'Enter a Telegram username.');
+    try{values.supportUsername=supportContact(data.supportUsername);}catch{throw new HttpError(400,'Use a direct human Telegram username or t.me account URL.');}
+   }
+   if(data.supportDisplayName!==undefined){
+    if(typeof data.supportDisplayName!=='string'||data.supportDisplayName.length>80)throw new HttpError(400,'Check the support display name.');
+    values.supportDisplayName=data.supportDisplayName.trim()||null;
+   }
    // Keep settings and all conditional audits atomic; hosted DB round trips can
    // exceed Prisma's default five seconds, so this transaction allows fifteen.
    const result=await db.$transaction(async tx=>{await tx.platformSettings.upsert({where:{id:'platform'},create:settingsDefaults(config),update:{}});const before=await tx.platformSettings.findUnique({where:{id:'platform'}}),changed=await tx.platformSettings.updateMany({where:{id:'platform',version:data.version},data:{...values,version:{increment:1}}});if(!changed.count)throw new HttpError(409,'Settings changed. Refresh first.');const after=await tx.platformSettings.findUnique({where:{id:'platform'}});const safe=r=>{const{adminBootstrapAt,...rest}=r;return rest;};await audit(tx,admin,'PLATFORM_SETTINGS_CHANGED','PlatformSettings','platform',safe(before),safe(after),{note});if(before.maintenanceMode!==after.maintenanceMode)await audit(tx,admin,after.maintenanceMode?'MAINTENANCE_ENABLED':'MAINTENANCE_DISABLED','PlatformSettings','platform',{maintenanceMode:before.maintenanceMode},{maintenanceMode:after.maintenanceMode},{note});if(before.supportUsername!==after.supportUsername)await audit(tx,admin,'TELEGRAM_SUPPORT_CHANGED','PlatformSettings','platform',{supportUsername:before.supportUsername},{supportUsername:after.supportUsername},{note});return safe(after);},{timeout:15000});settings.invalidate();send(res,200,result);return true;

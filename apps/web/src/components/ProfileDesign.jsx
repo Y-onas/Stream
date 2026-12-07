@@ -6,6 +6,7 @@ import {MembershipPanel} from '../pages/Subscription';
 import {Catalogue} from '../pages/Catalogue';
 import {api} from '../services/api.mjs';
 import {AccountSecurity} from './AccountSecurity';
+import {platformSupportContacts,SupportLinks} from './SupportLinks';
 function EditProfile({account,onClose}){
   const ref=useRef(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   useEffect(()=>{const dialog=ref.current;dialog.showModal();return()=>dialog.close();},[]);
@@ -19,6 +20,7 @@ export function ProfileDesign({path='/me'}){
   const current=library?library.membership:account.membership;
   const sections=[['watched','Watched','eye','/me/watched'],['saved','Watchlist','saved','/saved'],['liked','Liked','liked','/me/liked']];
   const collection=path==='/me/liked'?'liked':path==='/me/watched'?'watched':null;
+  const contacts=platformSupportContacts(account.platform);
   async function signOut(){setError('');try{await account.logout();}catch(error){setError(error.message);}}
   return <div className="hub-profile">
     <section className="profile-hero" aria-label="Your Habeshan HUB profile"><p className="eyebrow">YOUR HABESHAN HUB</p><button className="nav-pill profile-edit" onClick={()=>setEditing(true)}><Icon name="filter" size={16}/>Edit profile</button><div className="profile-identity"><div className="profile-avatar" aria-hidden="true">{name[0].toUpperCase()}</div><div><h1>{name}</h1><span className="profile-handle">@{user.username}</span><p className="profile-intro">Joined {new Date(user.createdAt).toLocaleDateString(undefined,{month:'long',year:'numeric'})}</p></div></div></section>
@@ -27,7 +29,7 @@ export function ProfileDesign({path='/me'}){
     {collection&&<section className="profile-collection"><Link className="back-link" to="/me"><Icon name="left" size={16}/>Your profile</Link><Catalogue key={`${user.id}:${collection}`} query="" saved={library?.savedIds||[]} onSave={id=>void account.toggleVideo(id,'saved')} page={collection}/></section>}
     {path==='/me/membership'&&<section className="profile-content-panel"><Link className="back-link" to="/me"><Icon name="left" size={16}/>Your profile</Link><h2><Icon name="premium"/>Membership</h2><MembershipPanel/></section>}
     {path==='/me'&&<section className="profile-content-panel"><h2><Icon name="premium"/>Your membership</h2>{library?current?<><p>{current.planName}</p><p className="muted">Expires {new Date(current.expiresAt).toLocaleString()}</p></>:<p className="muted">You have no active membership.</p>:<p role="status">Loading membership…</p>}<Link className="nav-pill" to="/me/membership">Membership details<Icon name="right" size={16}/></Link></section>}
-    <section className="support-panel"><div className="support-heading"><span className="support-icon"><Icon name="support" size={24}/></span><div><h2>Contact support</h2><p>{account.platform?.supportUrl?'Get in touch with our support team.':'The support contact has not been configured.'}</p></div></div>{account.platform?.supportUrl&&<a className="support-message" href={account.platform.supportUrl} target="_blank" rel="noopener noreferrer">Message support<Icon name="right" size={18}/></a>}</section>
+    <section className="support-panel"><div className="support-heading"><span className="support-icon"><Icon name="support" size={24}/></span><div><h2>Contact support</h2><p>{contacts===null?'Loading support contacts…':contacts.length?'Get in touch with our support team on Telegram.':'Telegram support is currently unavailable.'}</p></div></div><SupportLinks contacts={contacts||[]}/></section>
     {path==='/me'&&<AccountSecurity/>}
     <div className="profile-signout"><button className="nav-pill" onClick={signOut}>Sign out</button></div>
     {editing&&<EditProfile account={account} onClose={()=>setEditing(false)}/>}

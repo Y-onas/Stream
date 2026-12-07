@@ -11,7 +11,7 @@ test('username validation, salted scrypt passwords and calendar expiration',asyn
 test('Telegram handoff is a direct human conversation draft, not an automatic message',()=>{
   assert.equal(supportContact('https://t.me/example_human'),'example_human');assert.equal(supportContact(''),null);assert.throws(()=>supportContact('12345678'));assert.throws(()=>supportContact('payment_bot'));assert.throws(()=>supportContact('https://evil.example/name'));
   const request={planNameSnapshot:'Yearly',amountMinorSnapshot:299000,currencySnapshot:'ETB',usernameSnapshot:'Yonas',reference:'HH-1234567890ABCDEF'};
-  const draft=handoff(request,'example_human'),url=new URL(draft.url);assert.equal(url.origin,'https://t.me');assert.equal(url.pathname,'/example_human');assert.equal(url.searchParams.get('text'),draft.message);assert.ok(draft.message.includes('2,990 ETB'));assert.ok(draft.message.includes('@Yonas'));assert.ok(draft.message.includes(request.reference));assert.equal(draft.manualSendRequired,true);assert.equal(handoff(request,null).url,null);
+  const draft=handoff(request,[{username:'example_human'}]),url=new URL(draft.url);assert.equal(url.origin,'https://t.me');assert.equal(url.pathname,'/example_human');assert.equal(url.searchParams.get('text'),draft.message);assert.ok(draft.message.includes('2,990 ETB'));assert.ok(draft.message.includes('@Yonas'));assert.ok(draft.message.includes(request.reference));assert.equal(draft.manualSendRequired,true);assert.equal(handoff(request,[]).url,null);
 });
 
 const approved={id:'admin-db-id',email:'allowed@example.test',name:'Owner',role:'OWNER',status:'ACTIVE',clerkUserId:'allowed'};

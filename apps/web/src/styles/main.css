@@ -84,3 +84,8 @@
 
 /* Module 4.3 keeps the existing cards and adds access presentation only. */
 .vip-locked img,.vip-locked .missing-art{filter:blur(12px);transform:scale(1.08);opacity:.65}.free-label{position:absolute;z-index:2;top:15px;left:60px;border:1px solid #8c6a2d;background:#242013ed;color:var(--gold);padding:4px 7px;border-radius:7px;font:700 10px ui-monospace,monospace;letter-spacing:.6px}.free-section{margin-top:45px}.free-section .section-note{margin:0}.membership-gate{max-width:760px;margin:24px auto;padding:40px;border:1px solid var(--border);border-radius:24px;background:var(--panel)}.membership-gate>svg{color:var(--gold);margin-bottom:22px}.membership-gate h1{font-size:30px}.membership-gate p{color:var(--muted);line-height:1.7}.membership-gate .text-button{margin:12px}.membership-gate .eyebrow{color:var(--gold)}@media(max-width:768px){.free-section{margin-top:30px}.free-section .section-heading{flex-wrap:wrap;gap:8px}.free-section .section-note{font-size:10px}.membership-gate{padding:25px 20px}.membership-gate h1{font-size:24px}.free-label{left:48px;top:12px;font-size:9px}}
+.support-options{margin-top:20px}.support-options p{margin:0 0 10px;color:var(--muted)}
+.support-options ul{list-style:none;display:grid;gap:8px;margin:0;padding:0}
+.support-options .support-message{margin-top:0;justify-content:space-between;align-items:center}
+.support-contact-label{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
+.support-contact-label small{color:var(--muted);font-weight:400}

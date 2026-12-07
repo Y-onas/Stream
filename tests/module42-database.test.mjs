@@ -89,5 +89,32 @@ test('Module 4.2 database-authorized administrators and complete platform manage
    }
   }finally{clock=originalClock;await db.videoView.update({where:{id:view.id},data:{qualifiedAt:view.qualifiedAt}});await saveSettings({timezone:originalTimezone});}
  });
+ await t.test('owner-managed contacts control profile and subscription choices',async()=>{
+  const endpoint='/api/admin/settings/support-contacts',reason='Review support contact availability';
+  const start=(await admin.call('/api/admin/settings')).body;
+  assert.deepEqual(start.supportContacts.map(contact=>contact.username),['example_human']);
+  const first={username:'@example_human',displayName:'Day support',hours:'09:00–17:00 EAT',active:true};
+  const second={username:'https://t.me/EveningSupport',displayName:'Evening support',hours:'17:00–21:00 EAT',active:true};
+  const third={username:'BackupSupport',displayName:'Backup',active:false};
+  const data={version:start.version,contacts:[first,second,third],reason};
+  assert.equal((await staff.call(endpoint,{method:'POST',data})).status,403);
+  assert.equal((await admin.call(endpoint,{method:'POST',data:{...data,contacts:[first,{...first,username:'EXAMPLE_HUMAN'}]}})).status,400);
+  const saved=await admin.call(endpoint,{method:'POST',data});assert.equal(saved.status,200,JSON.stringify(saved.body));
+  assert.equal((await admin.call(endpoint,{method:'POST',data})).status,409);
+  assert.equal((await admin.call('/api/admin/settings')).body.supportContacts.length,3);
+  const publicConfig=(await visitor.call('/api/config')).body;
+  assert.deepEqual(publicConfig.supportContacts.map(c=>[c.username,c.hours]),[['@example_human',first.hours],['@EveningSupport',second.hours]]);
+  const draft=(await buyer.call(`/api/subscription-requests/${request.reference}`)).body.handoff;
+  assert.deepEqual(draft.contacts.map(c=>new URL(c.url).pathname),['/example_human','/EveningSupport']);
+  assert.ok(draft.contacts.every(c=>new URL(c.url).searchParams.get('text')===draft.message));
+  const narrowed=await admin.call(endpoint,{method:'POST',data:{version:saved.body.version,contacts:[{...first,active:false},second,third],reason}});
+  assert.equal(narrowed.status,200);
+  assert.deepEqual((await visitor.call('/api/config')).body.supportContacts.map(c=>c.username),['@EveningSupport']);
+  assert.equal((await buyer.call('/api/me/membership')).body.requests.find(r=>r.id===request.id).handoff.contacts.length,1);
+  const paused=await admin.call(endpoint,{method:'POST',data:{version:narrowed.body.version,contacts:[],reason}});
+  assert.equal(paused.status,200);assert.deepEqual((await visitor.call('/api/config')).body.supportContacts,[]);
+  assert.equal((await buyer.call(`/api/subscription-requests/${request.reference}`)).body.handoff.url,null);
+  assert.equal(await db.adminAuditLog.count({where:{action:'TELEGRAM_SUPPORT_CHANGED',note:reason}}),3);
+ });
  console.log(JSON.stringify({event:'module42_acceptance_passed',isolatedSchema:true,realGoogleLogin:false,realPayments:false,appendOnlyAudit:true}));
 });

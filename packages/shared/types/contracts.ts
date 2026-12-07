@@ -34,10 +34,11 @@ export interface PlaybackAuthorization {id:string;streamUrl:string;expiresAt:str
 export interface Account {id:string;username:string;displayName:string|null;status:'ACTIVE'|'SUSPENDED';createdAt:string;}
 export interface MembershipPlan {id:string;name:string;durationMonths:number;priceMinor:number;currency:string;active:boolean;sortOrder:number;}
 export interface Membership {id:string;planName:string;activatedAt:string;expiresAt:string;revokedAt:string|null;status:'ACTIVE'|'EXPIRED'|'REVOKED';}
+export interface SupportContact {username:string;displayName:string|null;hours:string|null;url:string;}
 export interface SubscriptionRequest {
   videoId:string|null;
   id:string;reference:string;username:string;planId:string;planName:string;
   durationMonths:number;amountMinor:number;currency:string;
   status:'PENDING'|'APPROVED'|'REJECTED'|'CANCELLED';createdAt:string;
-  handoff:{supportUsername:string|null;url:string|null;message:string;manualSendRequired:true};
+  handoff:{contacts:SupportContact[];supportUsername:string|null;url:string|null;message:string;manualSendRequired:true};
 }

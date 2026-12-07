@@ -291,6 +291,7 @@ model PlatformSettings {
   streamingAccess String @default("PUBLIC")
   supportUsername String?
   supportDisplayName String? @db.VarChar(80)
+  supportContacts Json?
   adminBootstrapAt DateTime? @db.Timestamptz(3)
   version Int @default(0)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
