@@ -12,6 +12,10 @@ import {createOperations} from './operations.mjs';
 const SESSION='hh_session',VIEWER='hh_viewer';
 const safeEqual=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const validPosition=n=>Number.isFinite(n)&&n>=0&&n<=7*86400;
+const validHeartbeat=data=>data&&validPosition(data.position)&&Number.isInteger(data.sequence)&&data.sequence>=1&&typeof data.playing==='boolean'&&typeof data.seeking==='boolean'
+  &&(data.state===undefined||['PLAYING','PAUSED','BUFFERING','DISCONNECTED'].includes(data.state))
+  &&(data.playedSeconds===undefined||(Number.isFinite(data.playedSeconds)&&data.playedSeconds>=0&&data.playedSeconds<=45));
+const withViewCount={_count:{select:{views:true}}};
 const jsonValue=v=>JSON.parse(JSON.stringify(v));
 const publicMembership=m=>m?{id:m.id,planName:m.planName,activatedAt:m.activatedAt,expiresAt:m.expiresAt,revokedAt:m.revokedAt,status:m.revokedAt?'REVOKED':m.expiresAt<=new Date()?'EXPIRED':'ACTIVE'}:null;
 export function createApplication({db,config,production=false,now=()=>new Date(),adminAuth=createAdminAuth(config,{db})}){
@@ -53,10 +57,11 @@ export function createApplication({db,config,production=false,now=()=>new Date()
     return session;
   }
   async function newSession(user,database){const value=token(),csrfToken=token();await database.userSession.create({data:{userId:user.id,tokenHash:sessionTokenHash(value,config),csrfToken,expiresAt:new Date(+snapshot()+30*86400000)}});return {value,data:{user:userDTO(user),csrfToken}};}
-  async function viewer(req,res,{create=false}={}){
+  async function viewer(req,res,{create=false,optional=false}={}){
     const raw=cookies(req)[VIEWER];let session;
     if(raw&&/^[a-f0-9]{64}$/.test(raw))session=await db.viewerSession.findUnique({where:{tokenHash:sessionTokenHash(raw,config)}});
     if(session&&session.expiresAt>snapshot())return session;
+    if(optional)return null;
     if(!create)throw new HttpError(401,'Playback session expired. Start playback again.');
     const value=token();session=await db.viewerSession.create({data:{tokenHash:sessionTokenHash(value,config),expiresAt:new Date(+snapshot()+30*86400000)}});cookie(res,VIEWER,value,cookieOptions);return session;
   }
@@ -68,7 +73,7 @@ export function createApplication({db,config,production=false,now=()=>new Date()
     const accessType=url.searchParams.get('access');if(accessType&&!['VIP','FREE'].includes(accessType))throw new HttpError(400,'Invalid access classification.');
     const where={...publicVideoWhere,...owned,...(accessType?{accessType}:{}),...(q?{OR:[{titleOverride:{contains:q,mode:'insensitive'}},{title:{contains:q,mode:'insensitive'}},{filename:{contains:q,mode:'insensitive'}}]}:{}),...(ids?{publicId:{in:ids}}:{})};
     const orderBy=sort==='most-viewed'?[{views:{_count:'desc'}},{uploadedAt:'desc'},{id:'asc'}]:sort==='longest'?[{durationSeconds:{sort:'desc',nulls:'last'}},{uploadedAt:'desc'},{id:'asc'}]:[{uploadedAt:sort==='oldest'?'asc':'desc'},{id:'asc'}];
-    const [rows,total]=await Promise.all([db.video.findMany({where,orderBy,take,skip}),db.video.count({where})]);
+    const [rows,total]=await Promise.all([db.video.findMany({where,orderBy,take,skip,include:withViewCount}),db.video.count({where})]);
     const nextCursor=skip+rows.length<total?Buffer.from(JSON.stringify({offset:skip+rows.length,sort,q:url.searchParams.get('q')||''})).toString('base64url'):null;
     return {items:rows.map(videoDTO),total,nextCursor,source:'postgresql',sync:syncState?.source||null,capabilities:{viewRanking:true,durationSorting:true,comments:true}};
   }
@@ -76,7 +81,7 @@ export function createApplication({db,config,production=false,now=()=>new Date()
     if(!['day','week','month'].includes(period))throw new HttpError(400,'Invalid period.');
     const {timezone}=await settings.get();
     const rows=await db.$queryRaw`SELECT v."videoId",count(*) AS views FROM ${table('hh_video_views')} v JOIN ${table('hh_videos')} m ON m.id=v."videoId" WHERE m.published AND m.available AND NOT m."adminUnavailable" AND m."accessType"='VIP' AND v."accessType"='VIP' AND v."qualifiedAt">=(date_trunc(${period}, ${snapshot()}::timestamptz AT TIME ZONE ${timezone}) AT TIME ZONE ${timezone}) GROUP BY "videoId" ORDER BY views DESC,"videoId" ASC LIMIT 24`;
-    const records=await db.video.findMany({where:{id:{in:rows.map(r=>r.videoId)},...publicVideoWhere}}),map=new Map(records.map(v=>[v.id,v]));return {available:true,period,items:rows.flatMap(r=>map.has(r.videoId)?[videoDTO(map.get(r.videoId))]:[])};
+    const records=await db.video.findMany({where:{id:{in:rows.map(r=>r.videoId)},...publicVideoWhere,accessType:'VIP'},include:withViewCount}),map=new Map(records.map(v=>[v.id,v]));return {available:true,period,items:rows.flatMap(r=>map.has(r.videoId)?[videoDTO(map.get(r.videoId))]:[])};
   }
   async function newRequest(user,planId,videoId){
     // Optional return navigation must not block membership requests when a
@@ -112,8 +117,9 @@ export function createApplication({db,config,production=false,now=()=>new Date()
       return {request:updated,membership:activated||null};
     },{timeout:15000});
   }
-  async function heartbeat(req,res,id,data){
-    if(!isUUID(id)||!validPosition(data.position)||!Number.isInteger(data.sequence)||data.sequence<1||typeof data.playing!=='boolean'||typeof data.seeking!=='boolean'||(data.state!==undefined&&!['PLAYING','PAUSED','BUFFERING','DISCONNECTED'].includes(data.state))||(data.playedSeconds!==undefined&&(!Number.isFinite(data.playedSeconds)||data.playedSeconds<0||data.playedSeconds>45)))throw new HttpError(400,'Invalid playback update.');
+  async function heartbeat(req,res,id,data,final=false){
+    const reports=final?data:[data];
+    if(!isUUID(id)||!reports.every(validHeartbeat))throw new HttpError(400,'Invalid playback update.');
     const owner=await viewer(req,res),accountSession=await actor(req,res,{csrf:true,onInvalidSession:async stale=>{
       const play=await db.playbackSession.findUnique({where:{id}});if(play?.viewerId===owner.id&&play.accountSessionId===stale.id)await playbackAuth.invalidate(play);
     }}),platform=await settings.get();let deniedPlay;
@@ -134,11 +140,19 @@ export function createApplication({db,config,production=false,now=()=>new Date()
         if(play.accessType!==play.video.accessType)throw new HttpError(403,'Playback access changed. Start playback again.','PLAYBACK_ACCESS_CHANGED');
         await playbackAuth.policy(play.video,play.accountSessionId,tx,platform,play);
       }catch(error){if([403,404].includes(error.status))deniedPlay=play;throw error;}
-      if(data.sequence<=play.sequence)return {accepted:false,qualified:!!play.qualifiedAt};
-      if(data.sequence!==play.sequence+1)throw new HttpError(409,'Restart the playback statistics session.');
-      if(play.video.durationSeconds&&data.position>play.video.durationSeconds+2)throw new HttpError(400,'Invalid playback position.');
-      const elapsed=(at-play.lastHeartbeatAt)/1000,advance=data.position-play.lastPosition;
-      const credit=data.playing&&!data.seeking&&elapsed>0&&elapsed<=45&&advance>0&&advance<=elapsed*2.5+1?Math.min(30,elapsed,advance,data.playedSeconds??advance):0;
+      const pending=reports.filter(report=>report.sequence>play.sequence);
+      if(!pending.length)return {accepted:false,qualified:!!play.qualifiedAt};
+      if(pending.some((report,index)=>report.sequence!==play.sequence+index+1))throw new HttpError(409,'Restart the playback statistics session.');
+      let position=play.lastPosition,progress=0;
+      const elapsed=(at-play.lastHeartbeatAt)/1000;
+      // Final reports can arrive together. Assess them against one server
+      // time budget so the second sample isn't lost to a zero-length interval.
+      for(const report of pending){
+        if(play.video.durationSeconds&&report.position>play.video.durationSeconds+2)throw new HttpError(400,'Invalid playback position.');
+        const advance=report.position-position;position=report.position;
+        if(report.playing&&!report.seeking&&advance>0&&advance<=elapsed*2.5+1)progress+=Math.min(advance,report.playedSeconds??advance);
+      }
+      const credit=elapsed>0&&elapsed<=45?Math.min(30,elapsed,progress):0,last=pending.at(-1);
       const watched=play.watchedSeconds+credit,threshold=play.video.durationSeconds&&play.video.durationSeconds<60?play.video.durationSeconds/2:30;
       let qualified=play.qualifiedAt,inserted=false;
       if(!qualified&&watched>=threshold){
@@ -146,9 +160,9 @@ export function createApplication({db,config,production=false,now=()=>new Date()
         const bucket=Math.floor(+at/86400000),result=await tx.videoView.createMany({data:[{playbackSessionId:play.id,videoId:play.videoId,viewerId:owner.id,userId:play.userId,accessType:play.accessType,dedupeKey:hash(`${play.videoId}|${owner.id}|${bucket}`),userDedupeKey:play.userId?hash(`${play.videoId}|${play.userId}|${bucket}`):null,watchedSeconds:watched,qualifiedAt:at}],skipDuplicates:true});
         qualified=at;inserted=result.count===1;
       }
-      const lifecycle=lifecycleUpdate(play,data.state||(data.playing?'PLAYING':'PAUSED'),at);
+      const lifecycle=lifecycleUpdate(play,last.state||(last.playing?'PLAYING':'PAUSED'),at);
       if(lifecycle.reservedUntil<=at)throw new HttpError(410,'Paused session expired. Start playback again.','PLAYBACK_SESSION_EXPIRED');
-      await tx.playbackSession.update({where:{id},data:{...lifecycle,sequence:data.sequence,lastHeartbeatAt:at,lastPosition:data.position,progressUpdatedAt:at,watchedSeconds:watched,qualifiedAt:qualified}});
+      await tx.playbackSession.update({where:{id},data:{...lifecycle,sequence:last.sequence,lastHeartbeatAt:at,lastPosition:last.position,progressUpdatedAt:at,watchedSeconds:watched,qualifiedAt:qualified}});
       return {accepted:true,qualified:!!qualified,counted:inserted,recoveryUntil:lifecycle.reservedUntil};
     },{timeout:10000});}catch(error){
       // Persist a trusted access denial only after rollback releases the row
@@ -177,8 +191,23 @@ export function createApplication({db,config,production=false,now=()=>new Date()
     if(path==='/api/trending'&&isGet){send(res,200,await trending(url.searchParams.get('period')||'day'));return true;}
     if(path==='/api/playback/authorize'&&method==='POST'){limit(req,'playback-start',40,60000);const data=await body(req);send(res,201,await playbackAuth.authorize(req,res,data.videoId,data.position??0,data));return true;}
     const grantAction=/^\/api\/playback\/([\w-]+)\/(renew|terminate|disconnect)$/.exec(path);
-    if(grantAction&&method==='POST'){limit(req,'playback-renew',60,60000);await body(req);send(res,200,await playbackAuth[grantAction[2]](req,res,grantAction[1]));return true;}
-    const meta=/^\/api\/videos\/([\w-]+)$/.exec(path);if(meta&&isGet){if(!isUUID(meta[1]))throw new HttpError(404,'Video not found.');const video=await db.video.findFirst({where:{publicId:meta[1],...publicVideoWhere}});if(!video)throw new HttpError(404,'Video not found.');send(res,200,videoDTO(video));return true;}
+    if(grantAction&&method==='POST'){
+      limit(req,'playback-renew',60,60000);
+      const [,id,action]=grantAction,data=await body(req);
+      if(action==='terminate'){
+        let qualified=false,result;
+        try{
+          // Process only the bounded final queue before invalidating its session.
+          if(Array.isArray(data.heartbeats)&&data.heartbeats.length>0&&data.heartbeats.length<=2){
+            try{qualified=(await heartbeat(req,res,id,data.heartbeats,true)).qualified;}
+            catch(error){if(!(error instanceof HttpError))throw error;}
+          }
+        }finally{result=await playbackAuth.terminate(req,res,id);}
+        send(res,200,qualified?{...result,qualified}:result);
+      }else send(res,200,await playbackAuth[action](req,res,id));
+      return true;
+    }
+    const meta=/^\/api\/videos\/([\w-]+)$/.exec(path);if(meta&&isGet){if(!isUUID(meta[1]))throw new HttpError(404,'Video not found.');const video=await db.video.findFirst({where:{publicId:meta[1],...publicVideoWhere},include:withViewCount});if(!video)throw new HttpError(404,'Video not found.');send(res,200,videoDTO(video));return true;}
     const commentVideo=/^\/api\/videos\/([\w-]+)\/comments$/.exec(path);
     if(commentVideo){
       if(!isUUID(commentVideo[1]))throw new HttpError(404,'Video not found.');const video=await db.video.findFirst({where:{publicId:commentVideo[1],...publicVideoWhere},select:{id:true}});if(!video)throw new HttpError(404,'Video not found.');
@@ -195,7 +224,8 @@ export function createApplication({db,config,production=false,now=()=>new Date()
     }
     if(path==='/api/me/library'&&isGet){
       const session=await actor(req,res,{required:true}),userId=session.userId;
-      const [likes,saved,watched,current]=await Promise.all([db.videoLike.findMany({where:{userId},select:{video:{select:{publicId:true}}}}),db.savedVideo.findMany({where:{userId},select:{video:{select:{publicId:true}}}}),db.watchedVideo.count({where:{userId}}),membership(userId)]);
+      const where={userId,video:publicVideoWhere};
+      const [likes,saved,watched,current]=await Promise.all([db.videoLike.findMany({where,select:{video:{select:{publicId:true}}}}),db.savedVideo.findMany({where,select:{video:{select:{publicId:true}}}}),db.watchedVideo.count({where}),membership(userId)]);
       send(res,200,{userId,likedIds:likes.map(v=>v.video.publicId),savedIds:saved.map(v=>v.video.publicId),counts:{liked:likes.length,saved:saved.length,watched},membership:publicMembership(current)});return true;
     }
     if(path==='/api/me/videos'&&isGet){
@@ -205,12 +235,14 @@ export function createApplication({db,config,production=false,now=()=>new Date()
     }
     const progressPath=/^\/api\/me\/videos\/([\w-]+)\/progress$/.exec(path);
     if(progressPath&&isGet){
-      const session=await actor(req,res,{required:true}),owner=await viewer(req,res,{create:true});
+      // Only playback authorization creates this cookie. A parallel progress
+      // lookup must never replace the viewer that owns a newly issued grant.
+      const session=await actor(req,res,{required:true}),owner=await viewer(req,res,{optional:true});
       if(!isUUID(progressPath[1]))throw new HttpError(404,'Video not found.');
       const video=await db.video.findFirst({where:{publicId:progressPath[1],...publicVideoWhere},select:{id:true,durationSeconds:true}});if(!video)throw new HttpError(404,'Video not found.');
       // An actively playing different device is not a resume checkpoint for
       // this device. Each session keeps its own independent progress row.
-      const progress=await db.playbackSession.findFirst({where:{userId:session.userId,videoId:video.id,lastPosition:{gt:0},progressUpdatedAt:{not:null},OR:[{viewerId:owner.id},{state:{in:['PAUSED','DISCONNECTED','EXPIRED','TERMINATED']}},{reservedUntil:{lte:snapshot()}}]},orderBy:[{progressUpdatedAt:'desc'},{id:'desc'}],select:{lastPosition:true,progressUpdatedAt:true}});
+      const progress=await db.playbackSession.findFirst({where:{userId:session.userId,videoId:video.id,lastPosition:{gt:0},progressUpdatedAt:{not:null},OR:[...(owner?[{viewerId:owner.id}]:[]),{state:{in:['PAUSED','DISCONNECTED','EXPIRED','TERMINATED']}},{reservedUntil:{lte:snapshot()}}]},orderBy:[{progressUpdatedAt:'desc'},{id:'desc'}],select:{lastPosition:true,progressUpdatedAt:true}});
       send(res,200,{progress:progress?{position:progress.lastPosition,updatedAt:progress.progressUpdatedAt,completed:video.durationSeconds?progress.lastPosition/video.durationSeconds>.95:false}:null});return true;
     }
     const libraryItem=/^\/api\/me\/videos\/([\w-]+)\/(liked|saved)$/.exec(path);
@@ -274,7 +306,7 @@ export function createApplication({db,config,production=false,now=()=>new Date()
       if(path==='/api/admin/memberships'&&isGet){const status=url.searchParams.get('status')||'active';if(!['active','expired','all'].includes(status))throw new HttpError(400,'Invalid membership status.');const where={...(status==='active'?{revokedAt:null,expiresAt:{gt:snapshot()}}:status==='expired'?{OR:[{expiresAt:{lte:snapshot()}},{revokedAt:{not:null}}]}:{}),...(q?{user:{usernameCanonical:{contains:q.toLowerCase()}}}:{})};send(res,200,{items:await db.membership.findMany({where,...page,include:{user:{select:{id:true,username:true}}},orderBy:{activatedAt:'desc'}}),total:await db.membership.count({where})});return true;}
       const revoke=/^\/api\/admin\/memberships\/([\w-]+)\/revoke$/.exec(path);
       if(revoke&&method==='POST'){const data=await body(req);if(!isUUID(revoke[1])||typeof data.note!=='string'||data.note.trim().length<3||data.note.length>4000)throw new HttpError(400,'Enter a revocation reason.');const target=await db.membership.findUnique({where:{id:revoke[1]},select:{userId:true}});if(!target)throw new HttpError(404,'Membership not found.');const result=await db.$transaction(async tx=>{await tx.$queryRaw`SELECT id FROM ${table('hh_users')} WHERE id=${target.userId}::uuid FOR UPDATE`;await tx.$queryRaw`SELECT id FROM ${table('hh_memberships')} WHERE id=${revoke[1]}::uuid FOR UPDATE`;const m=await tx.membership.findUnique({where:{id:revoke[1]}});if(!m)throw new HttpError(404,'Membership not found.');if(data.version!==undefined&&m.version!==data.version)throw new HttpError(409,'Membership changed. Refresh first.');if(m.revokedAt)return m;const changed=await tx.membership.update({where:{id:m.id},data:{revokedAt:snapshot(),revokeReason:data.note.trim(),version:{increment:1}}});await audit(tx,admin,'MEMBERSHIP_REVOKED','Membership',m.id,m,changed,{userId:m.userId,requestId:m.requestId,note:data.note.trim()});return changed;});send(res,200,result);return true;}
-      if(path==='/api/admin/videos'&&isGet){const result=await catalogue(url);const views=await db.video.findMany({where:{id:{in:result.items.map(v=>v.id)}},select:{id:true,_count:{select:{views:true}}}}),counts=new Map(views.map(v=>[v.id,v._count.views]));send(res,200,{...result,items:result.items.map(v=>({...v,qualifiedViews:counts.get(v.id)||0}))});return true;}
+      if(path==='/api/admin/videos'&&isGet){const result=await catalogue(url);send(res,200,{...result,items:result.items.map(v=>({...v,qualifiedViews:v.viewCount}))});return true;}
       if(path==='/api/admin/audit-logs'&&isGet){send(res,200,{items:await db.adminAuditLog.findMany({...page,orderBy:{createdAt:'desc'}}),total:await db.adminAuditLog.count()});return true;}
       throw new HttpError(404,'Administrator endpoint not found.');
     }

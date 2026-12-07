@@ -16,7 +16,8 @@ test('video-page close releases VIP slots for every account; two real open sessi
  await seedPlans(db,'ETB');await bootstrapAdministration(db,config);
  const owner=await db.administrator.findUnique({where:{email:config.bootstrapEmail}});
  const videos=[];for(let n=0;n<3;n++)videos.push(await db.video.create({data:{id:`close-fixture-${n}`,title:`Fixture ${n}`,filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:1024,uploadedAt:new Date(),accessType:'VIP'}}));
- const app=createApplication({db,config});t.after(()=>app.close());
+ let clock=new Date();
+ const app=createApplication({db,config,now:()=>clock});t.after(()=>app.close());
  const server=http.createServer(createAPI({application:app,streamOrigin:'http://unused.test',streamToken:'s'.repeat(40),gatewayToken:'g'.repeat(40),publicOrigin:'http://viewer.test',thumbnails:{close(){}}}));
  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
  const origin=`http://127.0.0.1:${server.address().port}`,accounts=[];
@@ -48,4 +49,37 @@ test('video-page close releases VIP slots for every account; two real open sessi
   const replacement=page(a,videos[2]);await replacement.ready;open.push(replacement);
  }finally{await Promise.all(open.map(current=>current.close()));}
  for(const {user}of accounts)assert.equal(await db.playbackSession.count({where:{userId:user.id,...app.playback.capacity.active(new Date())}}),0);
+ await t.test('progress reads keep the viewer stable and closing credits real watch time before releasing the slot',async()=>{
+  const client=httpClient(origin),{user}=accounts[0],video=videos[0];
+  assert.equal((await client.call('/api/auth/login',{method:'POST',data:{username:user.username,password:'Disposable password 123!'}})).status,200);
+  const before=await client.call(`/api/me/videos/${video.publicId}/progress`);
+  assert.equal(before.status,200);
+  assert.equal(client.cookie('hh_viewer'),undefined);
+  const {body:grant}=await client.call('/api/playback/authorize',{method:'POST',data:{videoId:video.publicId,requestId:randomUUID()}});
+  assert.ok(client.cookie('hh_viewer'));
+  const report=(sequence,position,playedSeconds)=>({sequence,position,playedSeconds,playing:true,seeking:false,state:'PLAYING'});
+  clock=new Date(+clock+20000);
+  const acknowledged=report(1,20,20);
+  assert.equal((await client.call(`/api/playback/${grant.id}/heartbeat`,{method:'POST',data:acknowledged})).body.qualified,false);
+  clock=new Date(+clock+12000);
+  const closed=await client.call(`/api/playback/${grant.id}/terminate`,{method:'POST',data:{heartbeats:[acknowledged,{...report(2,32,12),state:'DISCONNECTED'}]}});
+  assert.equal(closed.status,200,JSON.stringify(closed.body));
+  assert.deepEqual(closed.body,{terminated:true,qualified:true});
+  assert.equal(await db.videoView.count(),1);
+  assert.equal(await db.playbackSession.count({where:{userId:user.id,...app.playback.capacity.active(clock)}}),0);
+  assert.equal((await client.call(`/api/me/videos/${video.publicId}/progress`)).body.progress.position,32);
+  assert.equal((await client.call('/api/trending?period=day')).body.items[0].id,video.publicId);
+  const ranking=await client.call('/api/videos?sort=most-viewed');
+  assert.equal(ranking.body.items[0].id,video.publicId);
+  assert.equal(ranking.body.items[0].viewCount,1);
+  for(const kind of ['liked','saved'])assert.equal((await client.call(`/api/me/videos/${video.publicId}/${kind}`,{method:'POST',data:{selected:true}})).status,200);
+  assert.deepEqual((await client.call('/api/me/library')).body.counts,{watched:1,liked:1,saved:1});
+  for(const kind of ['watched','liked','saved'])assert.equal((await client.call(`/api/me/videos?kind=${kind}`)).body.items[0].id,video.publicId);
+  assert.deepEqual((await b.call('/api/me/library')).body.counts,{watched:0,liked:0,saved:0});
+  const {body:next}=await client.call('/api/playback/authorize',{method:'POST',data:{videoId:videos[1].publicId,requestId:randomUUID()}});
+  clock=new Date(+clock+32000);
+  const closedFirst=await client.call(`/api/playback/${next.id}/terminate`,{method:'POST',data:{heartbeats:[report(1,20,20),{...report(2,32,12),state:'DISCONNECTED'}]}});
+  assert.deepEqual(closedFirst.body,{terminated:true,qualified:true},'closing may arrive ahead of the in-flight report');
+  assert.equal(await db.videoView.count(),2);
+ });
 });

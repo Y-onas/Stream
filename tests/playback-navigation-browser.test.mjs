@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 
 const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe';
 test('real browser over HTTP: silent VIP authorization, renewal, denial and navigation cleanup',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome),timeout:90000},async t=>{
- const active=new Set(),events=[],userId=randomUUID();let delayNext=false,shortGrant=true,entitled=true,signedIn=true,accountFailure=false,denial=null,renewalDenial=null,accountRequests=0,renewals=0,mediaRequests=0,holdLibrary=false,heldLibrary=null;
+ const active=new Set(),events=[],userId=randomUUID(),liked=new Set(),saved=new Set();let delayNext=false,shortGrant=true,entitled=true,signedIn=true,accountFailure=false,denial=null,renewalDenial=null,accountRequests=0,renewals=0,mediaRequests=0,holdLibrary=false,heldLibrary=null,failLibrary=false;
  t.after(()=>heldLibrary?.());
  const membership={id:randomUUID(),status:'ACTIVE',expiresAt:new Date(Date.now()+3600000).toISOString()};
  const videos=Array.from({length:3},(_,n)=>({id:randomUUID(),title:`Navigation fixture ${n}`,filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:1024,durationSeconds:120,uploadedAt:new Date().toISOString(),accessType:'VIP'}));
@@ -24,7 +24,16 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
     const send=data=>res.end(JSON.stringify(data));
     if(url.pathname==='/api/auth/me'){accountRequests++;if(accountFailure){res.statusCode=503;return send({message:'Temporary fixture outage.'});}return send({user:signedIn?{id:userId,username:'FixtureViewer'}:null,membership:signedIn&&entitled?membership:null,csrfToken:'fixture'});}
     if(url.pathname==='/api/config')return send({platformName:'Navigation fixture',registrationOpen:true});
-    if(url.pathname==='/api/me/library'){const snapshot={userId,savedIds:[],likedIds:[],counts:{watched:0,liked:0,saved:0},membership:entitled?membership:null};if(holdLibrary){holdLibrary=false;heldLibrary=()=>{send(snapshot);heldLibrary=null;};return;}return send(snapshot);}
+    if(url.pathname==='/api/me/library'){
+     if(failLibrary){failLibrary=false;res.statusCode=503;return send({message:'Temporary library outage.'});}
+     const snapshot={userId,savedIds:[...saved],likedIds:[...liked],counts:{watched:0,liked:liked.size,saved:saved.size},membership:entitled?membership:null};if(holdLibrary){holdLibrary=false;heldLibrary=()=>{send(snapshot);heldLibrary=null;};return;}return send(snapshot);
+    }
+    const reaction=/^\/api\/me\/videos\/([^/]+)\/(liked|saved)$/.exec(url.pathname);
+    if(reaction){
+     const bytes=[];for await(const chunk of req)bytes.push(chunk);const {selected}=JSON.parse(Buffer.concat(bytes)),collection=reaction[2]==='liked'?liked:saved;
+     if(selected)collection.add(reaction[1]);else collection.delete(reaction[1]);
+     failLibrary=true;return send({videoId:reaction[1],selected});
+    }
     if(url.pathname==='/api/videos')return send({items:videos,total:videos.length});
     if(url.pathname.endsWith('/trending'))return send({available:true,period:'day',items:[]});
     if(url.pathname==='/api/playback/authorize'){
@@ -70,8 +79,14 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  await wait(()=>evaluate(`!!document.querySelector('a[href="/video/${videos[0].id}"]')`));
  assert.equal(await evaluate('window.isSecureContext'),false);
  assert.equal(await evaluate('typeof crypto.randomUUID'),'undefined');
+ async function pickSort(name){
+  return evaluate(`[...document.querySelectorAll('[aria-label="Sort videos"] button')].find(button=>button.textContent===${JSON.stringify(name)}).click();true`);
+ }
+ const activeSort=()=>evaluate('document.querySelector(\'[aria-label="Sort videos"] button[aria-pressed="true"]\')?.textContent');
  const initialAccountRequests=accountRequests;delayNext=true;
  for(const [index,video]of videos.entries()){
+  const sort=['Longest','Most Viewed','Latest'][index];await pickSort(sort);
+  assert.equal(await activeSort(),sort);
   assert.equal(await click(`a[href="/video/${video.id}"]`),true);await wait(()=>active.size===1);
   await wait(()=>evaluate('!!document.querySelector(".player-frame")'));
   const view=await evaluate('({player:!!document.querySelector(".player-frame"),gate:!!document.querySelector(".membership-gate"),text:document.body.innerText})');
@@ -84,8 +99,18 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
    await evaluate('dispatchEvent(new Event("focus"))');await wait(()=>renewals===1&&accountRequests>initialAccountRequests);
    assert.equal(await evaluate('document.querySelector("video")===window.fixturePlayer&&!document.querySelector(".membership-gate")'),true);
    assert.equal(events.filter(event=>event.type==='authorize').length,1);assert.equal(events.filter(event=>event.type==='terminate').length,0);accountFailure=false;
+   for(const [text,collection] of [['Like',liked],['Save',saved]]){
+    await evaluate(`[...document.querySelectorAll('.video-heading button')].find(button=>button.textContent===${JSON.stringify(text)}).click();true`);
+    await wait(()=>collection.has(video.id));
+    await wait(()=>evaluate(`[...document.querySelectorAll('.video-heading button[aria-pressed="true"]')].some(button=>button.textContent===${JSON.stringify(text==='Like'?'Liked':'Saved')})`));
+    await wait(()=>evaluate('!!document.querySelector(".account-library-error button")'));
+    await click('.account-library-error button');
+    await wait(()=>evaluate('!document.querySelector(".account-library-error")'));
+   }
   }
-  await wait(()=>evaluate('!!document.querySelector("a.back-link")'));assert.equal(await click('a.back-link'),true);await wait(()=>active.size===0);
+  await wait(()=>evaluate('!!document.querySelector("a.back-link")'));
+  if(index===1)await evaluate('history.back();true');else assert.equal(await click('a.back-link'),true);
+  await wait(()=>active.size===0);await wait(async()=>await activeSort()===sort);
  }
  delayNext=true;assert.equal(await click(`a[href="/video/${videos[0].id}"]`),true);await wait(()=>active.size===1);
  await wait(()=>evaluate('!!document.querySelector("a.back-link")'));assert.equal(await click('a.back-link'),true);

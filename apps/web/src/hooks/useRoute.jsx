@@ -1,5 +1,12 @@
 import {useEffect,useState} from 'react';
-// Keep the origin so a video's return link restores Home, Search or a collection.
-export function navigate(path){history.pushState({from:location.pathname},'',path);dispatchEvent(new PopStateEvent('popstate'));scrollTo({top:0,behavior:'instant'});}
-export function useRoute(){const [path,setPath]=useState(location.pathname);useEffect(()=>{const update=()=>setPath(location.pathname);addEventListener('popstate',update);return()=>removeEventListener('popstate',update);},[]);return path;}
+// Keep the full catalogue URL so the video can restore its selected sort.
+const currentRoute=()=>location.pathname+location.search;
+export function navigate(path){history.pushState({from:currentRoute()},'',path);dispatchEvent(new PopStateEvent('popstate'));scrollTo({top:0,behavior:'instant'});}
+export function useLocation(){const [route,setRoute]=useState(currentRoute);useEffect(()=>{const update=()=>setRoute(currentRoute());addEventListener('popstate',update);return()=>removeEventListener('popstate',update);},[]);return route;}
+export function useRoute(){return useLocation().split('?')[0];}
+export function replaceSearchParam(name,value){
+ const params=new URLSearchParams(location.search);if(value)params.set(name,value);else params.delete(name);
+ const query=params.toString();history.replaceState(history.state,'',location.pathname+(query?'?'+query:'')+location.hash);
+ dispatchEvent(new PopStateEvent('popstate'));
+}
 export function Link({to,children,...props}){return <a href={to} {...props} onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigate(to);}}}>{children}</a>;}

@@ -35,3 +35,16 @@ test('later samples coalesce within one bounded report while an unacknowledged r
  await queue.report(report(0,150));await tick();
  assert.deepEqual(sent.map(r=>[r.sequence,r.playedSeconds,r.position]),[[1,30,30],[1,30,30],[2,45,150]]);
 });
+
+test('closing carries both the in-flight sequence and the final viewing sample',async()=>{
+ const queue=createHeartbeatQueue(2),sent=[];
+ let acknowledge;
+ queue.configure({send:data=>{sent.push(data);return new Promise(resolve=>{acknowledge=resolve;});}});
+ const inFlight=queue.report(report(10));await tick();
+ void queue.report(report(12,22));
+ const final=queue.finish({...report(8,30),state:'DISCONNECTED'});
+ assert.deepEqual(final.map(r=>[r.sequence,r.position,r.playedSeconds]),[[3,10,10],[4,30,20]]);
+ acknowledge({accepted:true});await inFlight;await tick();
+ assert.equal(sent.length,1,'the final sample is delivered by termination only');
+ assert.deepEqual(queue.finish(report(1,31)),[]);
+});

@@ -13,7 +13,7 @@ function createPlaybackRequestId(){
  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 
-export function usePlayback(video,player,enabled=true){
+export function usePlayback(video,player,enabled,finalReports){
  const account=useAccount(),[state,setState]=useState({loading:true}),[attempt,setAttempt]=useState(0),renewRef=useRef(()=>Promise.resolve());
  const blocked=enabled&&lacksVipMembership(account,video);
  const membershipKey=JSON.stringify([account.user?.id,account.membership?.id,account.membership?.status,account.membership?.expiresAt,account.membership?.revokedAt]),lastMembership=useRef(membershipKey);
@@ -58,7 +58,11 @@ export function usePlayback(video,player,enabled=true){
    // Do not abort an in-flight authorization on navigation: its response is
    // needed to terminate a session the server may already have created.
    authorize:()=>api('/playback/authorize',{method:'POST',json:{videoId:video.id,position:0,...requestIdentity},signal:AbortSignal.timeout(15000)}),
-   terminate:data=>api(`/playback/${data.id}/terminate`,{method:'POST',json:{},keepalive:true,signal:AbortSignal.timeout(10000)})
+   terminate:async data=>{
+    const heartbeats=finalReports.current?.(data.id)||[];
+    const result=await api(`/playback/${data.id}/terminate`,{method:'POST',json:heartbeats.length?{heartbeats}:{},keepalive:true,signal:AbortSignal.timeout(10000)});
+    if(result.qualified)void account.refreshLibrary();
+   }
   });
   void lifecycle.ready.then(data=>{if(closed||!data)return;session=data;identity.sessionId=data.id;saveIdentity();expires=Date.parse(data.expiresAt);setState({...data,loading:false});schedule();}).catch(error=>{if(!closed)stop(error);});
   const leave=()=>{

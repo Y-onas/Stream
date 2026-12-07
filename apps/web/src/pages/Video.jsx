@@ -5,7 +5,7 @@ import {Empty} from '../components/Common';
 import {Link} from '../hooks/useRoute';
 import {readLocal,writeLocal} from '../hooks/useLocal.mjs';
 import {cacheMessage,api} from '../services/api.mjs';
-import {duration,fileSize,formatOf} from '../utils/catalogue.mjs';
+import {duration,fileSize,formatOf,viewCountLabel} from '../utils/catalogue.mjs';
 import {useQualifiedView} from '../hooks/useQualifiedView.mjs';
 import {useAccount} from '../hooks/useAccount';
 import {LikeButton} from '../components/LikeButton';
@@ -20,17 +20,22 @@ export function VideoPage({video:catalogueVideo,saved,onSave,loading,sourceUrl})
   const [detail,setDetail]=useState(null),[detailLoading,setDetailLoading]=useState(true);
   const requestedId=location.pathname.split('/')[2],video=catalogueVideo||detail;
   // Return to the catalogue that opened this video; Home includes Trending.
-  const returnPath=['/','/browse','/saved','/me/liked','/me/watched'].includes(history.state?.from)?history.state.from:'/';
-  const returnLabel=returnPath==='/'?'Back to Home':returnPath==='/browse'?'Back to Search':'Back to videos';
+  const from=history.state?.from,returnPage=typeof from==='string'?from.split('?')[0]:null;
+  const returnPath=['/','/browse','/saved','/me/liked','/me/watched'].includes(returnPage)?from:'/';
+  const returnLabel=returnPath.startsWith('/?')||returnPath==='/'?'Back to Home':returnPage==='/browse'?'Back to Search':'Back to videos';
   useEffect(()=>{if(catalogueVideo){setDetailLoading(false);return;}if(loading)return;const abort=new AbortController();setDetailLoading(true);api(`/videos/${encodeURIComponent(requestedId)}`,{signal:abort.signal}).then(setDetail).catch(()=>{}).finally(()=>{if(!abort.signal.aborted)setDetailLoading(false);});return()=>abort.abort();},[catalogueVideo?.id,loading,requestedId]);
   const player=useRef(null),lastSave=useRef(0),[error,setError]=useState(''),[waiting,setWaiting]=useState(false),[ready,setReady]=useState(false),[resume,setResume]=useState(()=>video?readLocal(progressKey(video.id),null):null),[localError,setLocalError]=useState(false);
-  const authorization=usePlayback(video,player,!sourceUrl);
+  const finalReports=useRef(null),[viewCount,setViewCount]=useState(null);
+  const authorization=usePlayback(video,player,!sourceUrl,finalReports);
   const revision=authorization.id;
   const playbackLoading=!sourceUrl&&(authorization.loading||account.loading);
   const playbackFailure=!sourceUrl&&!playbackLoading?authorization.error:null;
   const [autoplayBlocked,setAutoplayBlocked]=useState(false),[resumeDismissed,setResumeDismissed]=useState(false);
   const transport=useVideoTransport(player,sourceUrl||authorization.streamUrl,video?.durationSeconds,revision,{setWaiting,setError,onBlocked:()=>setAutoplayBlocked(true),revalidate:authorization.revalidate});
-  useQualifiedView(player,video,revision,!sourceUrl,authorization.id,authorization.sequence,authorization.revalidate);
+  useQualifiedView(player,video,revision,!sourceUrl,authorization.id,authorization.sequence,finalReports,{
+    onDenied:authorization.revalidate,
+    onCounted:()=>void api(`/videos/${encodeURIComponent(requestedId)}`).then(data=>setViewCount(data.viewCount)).catch(()=>{})
+  });
   useEffect(()=>{setResume(video?readLocal(progressKey(video.id),null):null);setResumeDismissed(false);setError('');setReady(false);},[video?.id,account.user?.id]);
   useEffect(()=>{if(!video||!account.user||sourceUrl)return;const abort=new AbortController();api(`/me/videos/${video.id}/progress`,{signal:abort.signal}).then(data=>{if(data.progress?.position>1)setResume(data.progress);}).catch(()=>{});return()=>abort.abort();},[video?.id,account.user?.id]);
   useEffect(()=>{if(authorization.position>1)setResume({position:authorization.position,completed:false});},[authorization.id]);
@@ -58,6 +63,7 @@ export function VideoPage({video:catalogueVideo,saved,onSave,loading,sourceUrl})
   // A known non-member is denied immediately. The player frame is visible to
   // members while authorization loads, but contains no media element or URL.
   if(!sourceUrl&&!playbackLoading&&authorization.membershipRequired)return <div className="watch-page"><Link className="back-link" to={returnPath}><Icon name="left" size={18}/>{returnLabel}</Link><section className="membership-gate"><Icon name="premium" size={34}/><p className="eyebrow">VIP VIDEO</p><h1>{video.title}</h1><p>{duration(video.durationSeconds)} · {formatOf(video)}</p><h2>Watch with a VIP membership</h2><p>{authorization.error||'An active VIP membership is required to watch this video.'}</p><Link className="gold-button" to={`/premium?video=${encodeURIComponent(video.id)}`}>Choose a membership</Link>{account.user&&<button className="text-button" onClick={()=>{void account.refresh();authorization.retry();}}>Retry playback</button>}</section></div>;
+  const views=viewCountLabel(Math.max(viewCount??-1,video.viewCount??-1));
   return <div className="watch-page"><Link className="back-link" to={returnPath}><Icon name="left" size={18}/> {returnLabel}</Link><div className="player-frame" tabIndex={0} role="region" aria-label={`${video.title} video player`} aria-busy={playbackLoading||waiting}>
     {(sourceUrl||authorization.streamUrl)&&<video ref={player} key={`${video.id}-${revision}`} controls={false} playsInline preload="metadata" poster={video.artwork||undefined} src={sourceUrl||authorization.streamUrl} onWaiting={transport.waiting} onStalled={transport.stalled} onPlaying={()=>{setAutoplayBlocked(false);transport.playing();}} onTimeUpdate={()=>{if(!resumeDismissed&&resumePosition>1&&player.current.currentTime>=resumePosition)setResumeDismissed(true);}} onCanPlay={transport.canPlay} onSeeked={transport.seeked} onLoadedMetadata={()=>{setReady(true);transport.metadata();}} onError={transport.error} aria-label={video.title}/>}
     <PlayerControls key={video.id} player={player} mediaKey={`${video.id}-${revision}-${sourceUrl||authorization.streamUrl||'pending'}`} ready={ready} disabled={!!error||!!playbackFailure||playbackLoading||!(sourceUrl||authorization.streamUrl)} starting={waiting||playbackLoading} onPlay={transport.play} onSeekBy={transport.seekBy} onSeekTo={transport.seekTo}/>
@@ -67,7 +73,7 @@ export function VideoPage({video:catalogueVideo,saved,onSave,loading,sourceUrl})
     {(playbackFailure||error)&&<div className="player-error" role="alert"><Icon name="error" size={32}/><h2>Unable to play this video</h2><p>{playbackFailure||error}</p><button className="gold-button" onClick={()=>{setError('');if(playbackFailure)authorization.retry();else transport.retry();}}>Try again</button>{!playbackFailure&&<button className="text-button" onClick={retryWithoutCache}>Retry with device caching off</button>}</div>}
   </div>
   <div className="video-heading"><div><p className="eyebrow">YOUR VIDEO LIBRARY</p><h1>{video.title}</h1></div>{!sourceUrl&&<LikeButton video={video}/>}<button className={`nav-pill ${saved.includes(video.id)?'current':''}`} aria-pressed={saved.includes(video.id)} onClick={()=>onSave(video.id)}><Icon name="saved"/>{saved.includes(video.id)?'Saved':'Save'}</button></div>
-  <div className="video-meta"><span>{formatOf(video)}</span><span>{fileSize(video.sizeBytes)}</span><span>Added {new Date(video.uploadedAt).toLocaleDateString()}</span>{duration(video.durationSeconds)&&<span>{duration(video.durationSeconds)}</span>}</div>
+  <div className="video-meta"><span>{formatOf(video)}</span><span>{fileSize(video.sizeBytes)}</span><span>Added {new Date(video.uploadedAt).toLocaleDateString()}</span>{duration(video.durationSeconds)&&<span>{duration(video.durationSeconds)}</span>}{views&&<span>{views}</span>}</div>
   {video.titleUnverified&&<p className="section-note">Title identified from the filename.</p>}<p className="description">{video.description||'No description is available for this video.'}</p><details className="file-details"><summary>File details</summary><p>{video.filename}</p><p>{video.mimeType||'Media type unavailable'}</p></details>{localError&&<p role="status">Playback progress couldn't be saved on this device.</p>}<Comments videoId={video.id}/>
   </div>;
 }

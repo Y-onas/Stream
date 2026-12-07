@@ -10,6 +10,7 @@ export interface Video {
   sizeBytes: number;
   uploadedAt: string;
   durationSeconds: number | null;
+  viewCount?: number;
   artwork: string | null;
 }
 export type Sort = 'latest' | 'most-viewed' | 'longest' | 'oldest';

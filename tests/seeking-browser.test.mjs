@@ -17,6 +17,7 @@ test('real browser over HTTP recovers opening hangs, rapid taps and long seeks i
  execFileSync(ffmpeg,['-v','error','-f','lavfi','-i','testsrc2=s=208x116:r=12:d=480','-c:v','libx264','-preset','ultrafast','-crf','26','-g','12','-pix_fmt','yuv420p','-movflags','+faststart','-an','-y',clip],{windowsHide:true,timeout:25000});
  const bytes=await readFile(clip),video={id:randomUUID(),title:'Seeking fixture',filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:bytes.length,durationSeconds:480,uploadedAt:new Date().toISOString(),accessType:'FREE'},id=randomUUID(),stream=`/api/playback/${id}/stream`,assets=path.resolve('apps/web/dist');
  let authorizations=0,getFailures=0,headFailures=0,rejected=0,mediaRequests=0,headRequests=0,openingStalled=false,openingClosed=false,stallSeek=false,stalled=0,stalledClosed=false;
+ const heartbeats=[];
  const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://fixture.test'),send=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));};
   try{
@@ -38,7 +39,10 @@ test('real browser over HTTP recovers opening hangs, rapid taps and long seeks i
    if(url.pathname==='/api/playback/authorize'){authorizations++;return send({id,sequence:0,position:0,expiresAt:new Date(Date.now()+300000).toISOString(),streamUrl:stream});}
    if(url.pathname.endsWith('/renew'))return send({id,expiresAt:new Date(Date.now()+300000).toISOString()});
    if(url.pathname.endsWith('/terminate'))return send({terminated:true});
-   if(url.pathname.endsWith('/heartbeat'))return send({counted:false});
+   if(url.pathname.endsWith('/heartbeat')){
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    heartbeats.push(JSON.parse(Buffer.concat(chunks)));return send({counted:false});
+   }
    if(url.pathname.endsWith('/comments'))return send({available:true,items:[],total:0,nextOffset:null});
    if(url.pathname.startsWith('/api/'))return send({items:[]});
    if(url.pathname==='/sw.js'){res.statusCode=404;return res.end();}
@@ -86,4 +90,5 @@ test('real browser over HTTP recovers opening hangs, rapid taps and long seeks i
  await wait(()=>evaluate('(()=>{const el=document.querySelector("video");return !el.error&&!el.paused&&!el.seeking&&el.currentTime>=415&&el.currentTime<=425&&el.readyState>=3;})()'),'stalled seek recovered near 7 minutes');
  assert.equal(stalledClosed,true,'recovery must cancel the abandoned Range request');
  assert.equal(await evaluate('!!document.querySelector(".player-error")'),false);assert.equal(authorizations,1);
+ await wait(()=>heartbeats.some(report=>report.position>420&&report.playedSeconds>1&&!report.seeking),'post-seek playing time is reported for views');
 });

@@ -38,6 +38,6 @@ function App(){
     else if(account.sslipPreview)content=<Empty title="Catalogue preview"><p>Sign-in and membership are disabled in catalogue-only mode.</p><Link to="/">Return home</Link></Empty>;
   }
   if(account.platform?.maintenanceMode)content=<div className="purchase-page"><p className="eyebrow">{account.platform.platformName}</p><h1>Maintenance</h1><p className="muted">{account.platform.maintenanceMessage}</p></div>;
-  return <Shell path={path} query={query} setQuery={setQuery}>{account.logoutWarning&&<p className="form-error account-library-error" role="alert">{account.logoutWarning}</p>}{account.libraryError&&account.user&&<p className="form-error account-library-error" role="alert">{account.libraryError}</p>}{content}</Shell>;
+  return <Shell path={path} query={query} setQuery={setQuery}>{account.logoutWarning&&<p className="form-error account-library-error" role="alert">{account.logoutWarning}</p>}{account.libraryError&&account.user&&<p className="form-error account-library-error" role="alert">{account.libraryError} <button className="text-button" onClick={()=>void account.refreshLibrary()}>Reload your library</button></p>}{content}</Shell>;
 }
 createRoot(document.getElementById('root')).render(<React.StrictMode><AccountProvider><App/></AccountProvider></React.StrictMode>);

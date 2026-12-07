@@ -35,7 +35,8 @@ test('Module 4.1 PostgreSQL workflow and statistics in an isolated disposable sc
   await db.video.updateMany({data:{accessType:'FREE'}});
   const go=http.createServer((req,res)=>{if(req.url==='/internal/catalogue'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({items:videos}));}if(req.url==='/readyz')return res.end('{}');res.writeHead(206,{'Content-Type':'video/mp4','Content-Range':'bytes 0-3/1000','Content-Length':'4'});res.end(Buffer.alloc(4));});go.listen(0,'127.0.0.1');await once(go,'listening');servers.push(go);
   const config={...testPlaybackConfig(),currency:'ETB',supportUsername:'example_human',timezone:'Africa/Nairobi',adminOrigin:'http://admin.test',clerkPublishableKey:'',adminIds:[]};
-  const adminAuth=async req=>{if(req.headers.authorization!=='Bearer test-administrator')throw new HttpError(401,'Sign in as administrator.');return{id:'clerk-test-administrator'};};
+  const fixtureAdmin=await db.administrator.create({data:{email:'module41-owner@example.test',name:'Module 4.1 Test Owner',role:'OWNER',status:'ACTIVE',createdBy:'test'}});
+  const adminAuth=async req=>{if(req.headers.authorization!=='Bearer test-administrator')throw new HttpError(401,'Sign in as administrator.');return fixtureAdmin;};
   const app=createApplication({db,config,now:()=>new Date(clock),adminAuth});
   const handler=createAPI({streamOrigin:`http://127.0.0.1:${go.address().port}`,streamToken:'s'.repeat(40),gatewayToken:'g'.repeat(40),publicOrigin:'http://viewer.test',application:app,thumbnails:{get:()=>({status:'unavailable'}),close(){}}});
   const server=http.createServer(handler);server.listen(0,'127.0.0.1');await once(server,'listening');servers.push(server);const root=`http://127.0.0.1:${server.address().port}`;
