@@ -23,7 +23,7 @@ test('resume starts loading before metadata and seeks once the duration arrives'
  f.element.readyState=0;f.element.duration=NaN;f.element.currentTime=0;f.element.paused=true;
  await f.transport.startAt(80);assert.equal(f.element.plays,1);assert.equal(f.element.currentTime,0);assert.equal(f.element.loads,0);
  f.element.duration=120;f.element.readyState=1;f.transport.metadata();assert.equal(f.element.currentTime,80);assert.equal(f.element.src,'/authorized');
- f.transport.seekBy(10);assert.equal(f.time.size(),1);await f.transport.startAt(0);assert.equal(f.time.size(),0);assert.equal(f.element.currentTime,0);
+ f.transport.seekBy(10);assert.equal(f.time.size(),2);await f.transport.startAt(0);assert.equal(f.time.size(),1);assert.equal(f.element.currentTime,0);
  f.transport.close();f.transport.startAt(30);assert.equal(f.element.plays,2);
 });
 test('optional Resume seeks within the playing element without reloading or changing preferences',async()=>{
@@ -49,11 +49,78 @@ test('a network failure before the first frame retains Play intent but respects 
 test('temporary busy responses buffer, reload the same URL and restore time/play intent',async()=>{
  const f=fixture(async()=>new Response(null,{status:503,headers:{'Retry-After':'2'}}));
  await f.transport.error();assert.equal(f.waiting.at(-1),true);assert.equal(f.errors.at(-1),'');assert.equal(f.element.src,'');assert.equal(f.time.run(),2000);
- assert.equal(f.element.src,'/authorized');f.element.duration=120;f.element.readyState=1;f.transport.metadata();assert.equal(f.element.currentTime,45);f.transport.canPlay();assert.equal(f.element.plays,1);assert.equal(f.waiting.at(-1),false);f.transport.close();
+ assert.equal(f.element.src,'/authorized');f.element.duration=120;f.element.readyState=1;f.transport.metadata();assert.equal(f.element.currentTime,45);f.transport.canPlay();assert.equal(f.element.plays,1);f.transport.playing();assert.equal(f.waiting.at(-1),false);f.transport.close();
 });
 test('the latest seek target survives an interrupted request without a new session',async()=>{
  const f=fixture(async()=>new Response(null,{status:503}));for(let n=0;n<3;n++)f.transport.seekBy(10);
  await f.transport.error();f.time.run();f.time.run();f.element.duration=120;f.transport.metadata();assert.equal(f.element.currentTime,75);f.transport.close();
+});
+test('a seek stuck without a media error retries at the same position and ignores readiness at the old frame',async()=>{
+ let probes=0,clock=1000;
+ const f=fixture(async()=>{probes++;return new Response(null,{status:200});},{now:()=>clock});
+ f.element.duration=480;f.element.currentTime=120;
+ f.transport.seekTo(420);assert.equal(f.time.run(),250);
+ assert.equal(f.element.currentTime,420);
+ f.element.currentTime=120;f.element.readyState=1;f.element.seeking=true;f.element.error=null;
+ f.transport.canPlay();assert.equal(f.waiting.at(-1),true);
+ clock+=20000;assert.equal(f.time.run(),20000);
+ await Promise.resolve();
+ assert.equal(probes,1);assert.equal(f.element.src,'');
+ assert.equal(f.time.run(),500);
+ f.element.readyState=1;f.element.seeking=false;f.transport.metadata();
+ assert.equal(f.element.currentTime,420);
+ f.element.readyState=3;f.transport.seeked();f.transport.playing();
+ assert.equal(f.element.plays,1);assert.equal(f.waiting.at(-1),false);
+ assert.equal(f.time.size(),0);
+ f.transport.close();
+});
+test('a fully buffered seek cancels the watchdog and steady buffered reads do not trigger it',()=>{
+ const f=fixture(()=>{throw Error('No probe expected');});
+ f.transport.seekTo(70);assert.equal(f.time.run(),250);
+ f.transport.seeked();assert.equal(f.waiting.at(-1),false);
+ f.transport.stalled();assert.equal(f.time.size(),0);
+ f.transport.close();
+});
+test('opening a video retries when the browser has emitted neither a media error nor a first frame',async()=>{
+ let checks=0;
+ const f=fixture(async()=>{checks++;return new Response(null,{status:200});});
+ f.element.error=null;f.element.readyState=0;f.element.paused=true;
+ f.element.play=()=>new Promise(()=>{});
+ void f.transport.startAt(0);
+ assert.equal(f.waiting.at(-1),true);
+ assert.equal(f.time.run(),20000);
+ await Promise.resolve();
+ assert.equal(checks,1);assert.equal(f.element.src,'');
+ assert.equal(f.time.run(),500);
+ f.element.readyState=3;f.transport.metadata();f.transport.canPlay();
+ assert.equal(f.time.size(),1,'metadata and canplay must leave the stall timer running');
+ f.element.paused=false;f.transport.playing();
+ assert.equal(f.time.size(),0);assert.equal(f.waiting.at(-1),false);
+ f.transport.close();
+});
+test('autoplay policy rejection clears the opening watchdog and leaves manual play available',async()=>{
+ const f=fixture(()=>{throw Error('Autoplay policy must not cause a media retry');});
+ const play=f.element.play.bind(f.element);
+ f.element.readyState=0;f.element.paused=true;
+ f.element.play=()=>Promise.reject(new DOMException('User gesture required','NotAllowedError'));
+ await assert.rejects(f.transport.startAt(0),{name:'NotAllowedError'});
+ assert.equal(f.time.size(),0);assert.equal(f.waiting.at(-1),false);
+ f.element.play=play;f.element.readyState=3;
+ await f.transport.play();assert.equal(f.element.plays,1);
+ assert.equal(f.time.size(),0);f.transport.close();
+});
+test('an outdated play rejection cannot cancel a newer startup attempt',async()=>{
+ const f=fixture(()=>{throw Error('No probe expected');});
+ f.element.readyState=0;f.element.paused=true;
+ let rejectFirst;
+ f.element.play=()=>new Promise((_,reject)=>{rejectFirst=reject;});
+ const first=f.transport.startAt(0);
+ f.element.play=()=>new Promise(()=>{});
+ void f.transport.play();
+ rejectFirst(new DOMException('Old policy result','NotAllowedError'));
+ await assert.rejects(first,{name:'AbortError'});
+ assert.equal(f.time.size(),1);assert.equal(f.waiting.at(-1),true);
+ f.transport.close();
 });
 test('denied authorization and missing media do not retry',async()=>{
  for(const status of [401,403,404,410]){const f=fixture(async()=>new Response(null,{status}),{revalidate:async()=>false});await f.transport.error();assert.equal(f.time.size(),0);assert.ok(f.errors.at(-1));f.transport.close();}

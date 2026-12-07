@@ -10,22 +10,51 @@ export function createSeekQueue({position,duration,apply,schedule=setTimeout,can
  };
 }
 
-export function createVideoTransport({element,source,duration,onWaiting,onError,revalidate,fetcher=fetch,schedule=setTimeout,cancel=clearTimeout,now=Date.now}){
- let disposed=false,recovering=false,reloading=false,timer,probe,attempts=0,started=null,target=null,lastPosition=element.currentTime||0,lastDuration=element.duration,wasPlaying=!element.paused,restorePlaying=false,lastSeek=0;
- const queue=createSeekQueue({position:()=>target??(Number.isFinite(element.currentTime)?element.currentTime:lastPosition),duration:()=>Number.isFinite(element.duration)?element.duration:lastDuration||duration,apply:next=>{
-  lastSeek=now();target=next;lastPosition=next;onWaiting(true);
-  if(!recovering&&element.readyState>0)element.currentTime=next;
+const RECOVERY_WINDOW=45000,STALL_TIMEOUT=20000;
+
+export function createVideoTransport({element,source,duration,getDuration=()=>duration,onWaiting,onError,onBlocked,revalidate,fetcher=fetch,schedule=setTimeout,cancel=clearTimeout,now=Date.now}){
+ let disposed=false,failed=false,recovering=false,reloading=false,timer,stallTimer,probe,attempts=0,started=null,target=null,lastPosition=element.currentTime||0,lastDuration=element.duration,wasPlaying=!element.paused,restorePlaying=false,lastSeek=0;
+ let awaitingPlay=false,playAttempt=0;
+ function clearStall(){cancel(stallTimer);stallTimer=undefined;}
+ function waiting(){
+  if(disposed||failed||(target===null&&element.paused&&!restorePlaying&&!awaitingPlay))return;
+  onWaiting(true);
+  if(recovering||stallTimer!==undefined)return;
+  // Browsers can leave a Range request stalled without dispatching an error.
+  const delay=started===null?STALL_TIMEOUT:Math.max(0,Math.min(STALL_TIMEOUT,RECOVERY_WINDOW-(now()-started)));
+  stallTimer=schedule(()=>{stallTimer=undefined;void error();},delay);
+ }
+ const reachedTarget=()=>target===null||Math.abs(element.currentTime-target)<.25;
+ const queue=createSeekQueue({position:()=>target??(Number.isFinite(element.currentTime)?element.currentTime:lastPosition),duration:()=>Number.isFinite(element.duration)?element.duration:Number.isFinite(lastDuration)?lastDuration:getDuration(),apply:next=>{
+  lastSeek=now();target=next;lastPosition=next;clearStall();
+  if(!recovering&&element.readyState>0){
+   if(!element.seeking&&Math.abs(element.currentTime-next)<.05&&element.readyState>=2){canPlay();return;}
+   element.currentTime=next;
+  }
+  waiting();
  },schedule,cancel});
- const fail=message=>{recovering=false;reloading=false;onWaiting(false);onError(message);};
+ const fail=message=>{
+  failed=true;recovering=false;reloading=false;playAttempt++;awaitingPlay=false;
+  clearStall();
+  if(element.src){element.removeAttribute('src');element.load();}
+  onWaiting(false);onError(message);
+ };
  const retry=delay=>{
   if(disposed)return;
-  const remaining=45000-(now()-started);
+  const remaining=RECOVERY_WINDOW-(now()-started);
   if(++attempts>6||remaining<=0){fail('The connection could not recover. Check your connection and try again.');return;}
-  timer=schedule(()=>{if(disposed)return;if(now()-started>=45000){fail('The connection could not recover. Check your connection and try again.');return;}recovering=false;reloading=true;element.src=source;element.load();},Math.min(remaining,Math.max(delay,Math.min(4000,500*2**(attempts-1)))));
+  timer=schedule(()=>{
+   if(disposed)return;
+   if(now()-started>=RECOVERY_WINDOW){fail('The connection could not recover. Check your connection and try again.');return;}
+   recovering=false;reloading=true;element.src=source;element.load();waiting();
+  },Math.min(remaining,Math.max(delay,Math.min(4000,500*2**(attempts-1)))));
  };
  async function error(){
-  if(disposed||recovering)return;
+  if(disposed||failed||recovering)return;
+  clearStall();
+  if(started!==null&&now()-started>=RECOVERY_WINDOW){fail('The connection could not recover. Check your connection and try again.');return;}
   recovering=true;if(started===null)started=now();
+  playAttempt++;awaitingPlay=false;
   const mediaCode=element.error?.code;
   target=queue.target()??target??(Number.isFinite(element.currentTime)&&element.currentTime>0?element.currentTime:lastPosition);
   restorePlaying=wasPlaying;onError('');onWaiting(true);
@@ -51,30 +80,64 @@ export function createVideoTransport({element,source,duration,onWaiting,onError,
  }
  function metadata(){
   lastDuration=element.duration;
-  if(target!==null&&Number.isFinite(element.duration)){element.currentTime=Math.min(Math.max(0,element.duration-.05),target);lastPosition=element.currentTime;target=null;}
+  if(target!==null&&Number.isFinite(element.duration)){
+   target=Math.min(Math.max(0,element.duration-.05),target);lastPosition=target;
+   if(element.currentTime!==target)element.currentTime=target;
+  }
  }
  function canPlay(){
-  if(disposed)return;recovering=false;reloading=false;onWaiting(false);
-  if(restorePlaying){restorePlaying=false;void element.play().catch(()=>{});}
+  if(disposed||failed||recovering||element.seeking||!reachedTarget())return;
+  target=null;reloading=false;
+  if(restorePlaying){
+   restorePlaying=false;
+   void requestPlay().catch(error=>{if(!disposed&&error.name==='NotAllowedError')onBlocked?.();});
+   return;
+  }
+  if(awaitingPlay)return;
+  clearStall();onWaiting(false);
+  if(element.paused){attempts=0;started=null;lastSeek=0;}
  }
- const playing=()=>{wasPlaying=true;canPlay();},pause=()=>{if(!element.error&&!recovering&&!reloading)wasPlaying=false;};
- const seeked=()=>{if(!recovering){target=null;if(Number.isFinite(element.currentTime))lastPosition=element.currentTime;}};
- const time=()=>{if(Number.isFinite(element.currentTime)&&element.readyState>0){lastPosition=element.currentTime;if(!element.seeking&&!element.error&&element.readyState>=3&&now()-lastSeek>3000){attempts=0;started=null;lastSeek=0;}}};
- // play fires when playback is requested, before the first frame is available.
- // Preserve that intent across an initial network failure, not just failures
- // after playing has fired. A real user pause still clears it above.
- const playIntent=()=>{wasPlaying=true;};
+ const playing=()=>{if(!disposed&&!failed&&!recovering){awaitingPlay=false;wasPlaying=true;canPlay();}};
+ const pause=()=>{if(!element.error&&!recovering&&!reloading){awaitingPlay=false;wasPlaying=false;if(target===null){clearStall();onWaiting(false);}}};
+ const seeked=()=>{
+  if(recovering||!reachedTarget())return;
+  if(Number.isFinite(element.currentTime))lastPosition=element.currentTime;
+  if(element.readyState>=(element.paused?2:3))canPlay();
+ };
+ const time=()=>{if(Number.isFinite(element.currentTime)&&element.readyState>0){if(target===null)lastPosition=element.currentTime;if(!awaitingPlay&&!element.seeking&&!element.error&&target===null&&element.readyState>=3&&now()-lastSeek>3000){attempts=0;started=null;lastSeek=0;}}};
+ // Arm startup before the browser emits any media event. A successful probe
+ // or canplay alone does not mean playback actually started.
+ function requestPlay(){
+  const attempt=++playAttempt;
+  awaitingPlay=true;wasPlaying=true;
+  const pending=element.play();
+  waiting();
+  const superseded=()=>attempt!==playAttempt||disposed;
+  const interrupted=()=>new DOMException('Playback attempt was replaced','AbortError');
+  return pending.then(()=>{
+   if(superseded())throw interrupted();
+   if(!element.paused&&element.readyState>=3)playing();
+  },error=>{
+   if(superseded())throw interrupted();
+   if(error.name==='NotAllowedError'||error.name==='AbortError'){
+    awaitingPlay=false;wasPlaying=false;target=null;clearStall();onWaiting(false);
+   }
+   throw error;
+  });
+ }
+ const playIntent=()=>{wasPlaying=true;awaitingPlay=true;waiting();};
  element.addEventListener('play',playIntent);element.addEventListener('pause',pause);element.addEventListener('timeupdate',time);
- return {seekBy:queue.by,seekTo:queue.to,error,metadata,canPlay,playing,seeked,
+ return {seekBy:queue.by,seekTo:queue.to,error,metadata,canPlay,playing,seeked,waiting,play:requestPlay,
+  stalled(){if(element.seeking||element.readyState<3)waiting();},
   startAt(position){
    if(disposed||!Number.isFinite(position)||position<0)return;
    // Keep the user gesture synchronous even if metadata has not arrived yet.
    // metadata() applies the requested resume position once duration is known.
    queue.clear();target=position;lastPosition=position;
    if(element.readyState>0)metadata();
-   return element.play();
+   return requestPlay();
   },
-  retry(){attempts=0;started=null;void error();},
-  close(){disposed=true;cancel(timer);queue.clear();probe?.abort();element.removeEventListener('play',playIntent);element.removeEventListener('pause',pause);element.removeEventListener('timeupdate',time);}
+  retry(){failed=false;attempts=0;started=null;void error();},
+  close(){disposed=true;cancel(timer);clearStall();queue.clear();probe?.abort();element.removeEventListener('play',playIntent);element.removeEventListener('pause',pause);element.removeEventListener('timeupdate',time);}
  };
 }

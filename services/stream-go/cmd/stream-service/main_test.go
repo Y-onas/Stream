@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -21,7 +22,27 @@ import (
 	"streamweb/internal/catalogue"
 	"streamweb/internal/config"
 	"streamweb/internal/playback"
+	"streamweb/internal/streaming"
 )
+
+func TestSourceCooldownDoesNotBlockSeekAfterOneFailedRead(t *testing.T) {
+	for _, tc := range []struct {
+		err        error
+		duringRead bool
+		want       string
+	}{
+		{streaming.ErrUnavailable, true, ""},
+		{streaming.ErrRateLimited, true, ""},
+		{context.DeadlineExceeded, false, ""},
+		{streaming.ErrUnavailable, false, "TEMPORARY_UNAVAILABLE"},
+		{streaming.ErrNotFound, true, "PERMANENT_UNAVAILABLE"},
+		{streaming.ErrUnsupported, false, "PERMANENT_UNAVAILABLE"},
+	} {
+		if got := sourceFailureStatus(tc.err, tc.duringRead); got != tc.want {
+			t.Errorf("error %v duringRead=%t: status %q, want %q", tc.err, tc.duringRead, got, tc.want)
+		}
+	}
+}
 
 func TestPortConflictFailsBeforeTelegramStarts(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

@@ -17,7 +17,6 @@ export function usePlayerStartup(player,source,revision,options){
    // Never silently mute or bypass browser policy. Only an actual policy denial
    // needs a Play prompt; metadata/buffering does not require another click.
    if(error.name==='NotAllowedError')latest.current.onBlocked();
-   else if(error.name==='AbortError')latest.current.onStopped();
    // Source/codec errors stay with the existing transport's recovery handler.
   });
   return()=>{closed=true;};

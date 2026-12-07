@@ -10,20 +10,22 @@ import {once} from 'node:events';
 import {spawn,execFileSync} from 'node:child_process';
 const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',ffmpeg=process.env.FFMPEG_PATH||path.resolve('.tools/ffmpeg/bin/ffmpeg.exe');
 
-test('real browser over HTTP coalesces +10s taps and recovers transient Range failures at the requested time',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome)||!existsSync(ffmpeg),timeout:90000},async t=>{
+test('real browser over HTTP recovers opening hangs, rapid taps and long seeks in one session',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome)||!existsSync(ffmpeg),timeout:105000},async t=>{
  const directory=await mkdtemp(path.join(tmpdir(),'hh-seeking-')),clip=path.join(directory,'fixture.mp4'),profile=path.join(directory,'browser');
  let child;t.after(async()=>{child?.kill();await new Promise(resolve=>setTimeout(resolve,500));assert.ok(path.resolve(directory).startsWith(path.resolve(tmpdir())+path.sep));await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
  // Test-only synthetic media; production originals are never transcoded/cached.
- execFileSync(ffmpeg,['-v','error','-f','lavfi','-i','testsrc2=s=320x180:r=12:d=120','-c:v','libx264','-preset','ultrafast','-crf','26','-g','12','-pix_fmt','yuv420p','-movflags','+faststart','-an','-y',clip],{windowsHide:true,timeout:20000});
- const bytes=await readFile(clip),video={id:randomUUID(),title:'Seeking fixture',filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:bytes.length,durationSeconds:120,uploadedAt:new Date().toISOString(),accessType:'FREE'},id=randomUUID(),stream=`/api/playback/${id}/stream`,assets=path.resolve('apps/web/dist');
- let authorizations=0,getFailures=0,headFailures=0,rejected=0,mediaRequests=0,headRequests=0;
+ execFileSync(ffmpeg,['-v','error','-f','lavfi','-i','testsrc2=s=208x116:r=12:d=480','-c:v','libx264','-preset','ultrafast','-crf','26','-g','12','-pix_fmt','yuv420p','-movflags','+faststart','-an','-y',clip],{windowsHide:true,timeout:25000});
+ const bytes=await readFile(clip),video={id:randomUUID(),title:'Seeking fixture',filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:bytes.length,durationSeconds:480,uploadedAt:new Date().toISOString(),accessType:'FREE'},id=randomUUID(),stream=`/api/playback/${id}/stream`,assets=path.resolve('apps/web/dist');
+ let authorizations=0,getFailures=0,headFailures=0,rejected=0,mediaRequests=0,headRequests=0,openingStalled=false,openingClosed=false,stallSeek=false,stalled=0,stalledClosed=false;
  const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://fixture.test'),send=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));};
   try{
    if(url.pathname===stream){
     const head=req.method==='HEAD';if(head)headRequests++;else mediaRequests++;
+    if(!head&&!openingStalled){openingStalled=true;res.once('close',()=>{openingClosed=true;});return;}
     if(head?headFailures>0:getFailures>0){if(head)headFailures--;else{getFailures--;rejected++;}res.statusCode=503;res.setHeader('Retry-After','0');return send({code:'SESSION_UPSTREAM_LIMIT'});}
     const range=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range||''),start=range?Number(range[1]):0,end=range?.[2]?Math.min(bytes.length-1,Number(range[2])):bytes.length-1;
+    if(!head&&stallSeek&&start>bytes.length/2){stallSeek=false;stalled++;res.once('close',()=>{stalledClosed=true;});return;}
     if(start>end||start>=bytes.length){res.statusCode=416;return res.end();}
     res.writeHead(range&&!head?206:200,{'Content-Type':'video/mp4','Content-Length':head?bytes.length:end-start+1,'Accept-Ranges':'bytes','Cache-Control':'private, no-store',...(range&&!head?{'Content-Range':`bytes ${start}-${end}/${bytes.length}`}:{})});
     if(head)return res.end();let offset=start;
@@ -53,6 +55,9 @@ test('real browser over HTTP coalesces +10s taps and recovers transient Range fa
  const cdp=(method,params={})=>new Promise((resolve,reject)=>{const id=++next;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
  const evaluate=async expression=>{const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});assert.equal(result.exceptionDetails,undefined);return result.result.value;};
  await cdp('Page.enable');await cdp('Page.navigate',{url:`${origin}/video/${video.id}`});
+ await wait(()=>evaluate('(()=>{const el=document.querySelector("video");return el&&!el.error&&!el.paused&&el.currentTime>0;})()'),'playback starts after the initial Range hangs');
+ assert.equal(openingClosed,true,'startup recovery cancels the stalled request');
+ assert.equal(authorizations,1,'startup recovery reuses the original session');
  await wait(()=>evaluate('!!document.querySelector("video")&&document.querySelectorAll(".player-skip").length===2&&[...document.querySelectorAll(".player-skip")].every(button=>!button.disabled)'),'initial metadata');
  assert.equal(await evaluate('window.isSecureContext'),false);
  await evaluate('window.seekingFixture=document.querySelector("video");window.seekingFixture.pause();window.seekingFixture.currentTime=0;window.actualSeeks=0;window.seekingFixture.addEventListener("seeking",()=>window.actualSeeks++);true');
@@ -65,5 +70,20 @@ test('real browser over HTTP coalesces +10s taps and recovers transient Range fa
  await evaluate('document.querySelector("video").play().then(()=>true)');await wait(()=>evaluate('!document.querySelector("video").paused'));
  getFailures=1;await evaluate('(()=>{const next=[...document.querySelectorAll(".player-skip")].find(button=>button.dataset.seek==="forward");next.click();next.click();return true;})()');
  await wait(()=>rejected===3,'playing seek failure exercised');await wait(()=>evaluate('(()=>{const el=document.querySelector("video");return el&&!el.error&&!el.paused&&el.currentTime>=99&&el.readyState>=2;})()'),'play intent restored after recovery');
+ assert.equal(await evaluate('!!document.querySelector(".player-error")'),false);assert.equal(authorizations,1);
+ await evaluate('document.querySelector("video").currentTime=120;true');
+ await wait(()=>evaluate('(()=>{const el=document.querySelector("video");return !el.seeking&&el.currentTime>=120&&el.readyState>=3;})()'),'playing near 2 minutes');
+ stallSeek=true;
+ await evaluate(`(()=>{
+  const slider=document.querySelector('[aria-label="Seek video"]');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,'420');
+  slider.dispatchEvent(new Event('input',{bubbles:true}));
+  slider.dispatchEvent(new Event('change',{bubbles:true}));
+  return true;
+ })()`);
+ await wait(()=>evaluate('document.querySelector("video").currentTime>=419'),'timeline applied the seven-minute target');
+ await wait(()=>stalled===1,'seven-minute Range request stalled');
+ await wait(()=>evaluate('(()=>{const el=document.querySelector("video");return !el.error&&!el.paused&&!el.seeking&&el.currentTime>=415&&el.currentTime<=425&&el.readyState>=3;})()'),'stalled seek recovered near 7 minutes');
+ assert.equal(stalledClosed,true,'recovery must cancel the abandoned Range request');
  assert.equal(await evaluate('!!document.querySelector(".player-error")'),false);assert.equal(authorizations,1);
 });

@@ -32,7 +32,7 @@ export const applicationConfig=()=>({
   playbackKeyId:process.env.PLAYBACK_KEY_ID||'',
   playbackPreviousKeysPath:process.env.PLAYBACK_PREVIOUS_KEYS_PATH||'',
   playbackClockTolerance:Number(process.env.PLAYBACK_CLOCK_TOLERANCE_SECONDS||30),
-  sessionUpstreamLimit:Number(process.env.PLAYBACK_SESSION_UPSTREAM_LIMIT||1),
+  sessionUpstreamLimit:Number(process.env.PLAYBACK_SESSION_UPSTREAM_LIMIT||2),
   playbackDrain:process.env.PLAYBACK_DRAIN==='1'
 });
 

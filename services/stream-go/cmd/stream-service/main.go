@@ -50,6 +50,20 @@ type service struct {
 	authorization   *playback.Verifier
 	requests        atomic.Uint64
 	errors          atomic.Uint64
+	nextReadLog     atomic.Int64
+}
+
+func sourceFailureStatus(err error, duringRead bool) string {
+	switch {
+	case errors.Is(err, streaming.ErrNotFound), errors.Is(err, streaming.ErrUnsupported):
+		return "PERMANENT_UNAVAILABLE"
+	case duringRead, errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		// A failed range can leave other ranges playable. Only source setup
+		// failures should make an otherwise visible title enter cooldown.
+		return ""
+	default:
+		return "TEMPORARY_UNAVAILABLE"
+	}
 }
 
 // Only fixed, operator-facing messages use this type; raw Telegram errors stay redacted.
@@ -173,11 +187,18 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(current.ctx, cancel)
 	defer stop()
 	setup, done := context.WithTimeout(ctx, 20*time.Second)
-	reportError := func(err error) {
+	reportError := func(err error, duringRead bool) {
 		s.errors.Add(1)
-		status := "TEMPORARY_UNAVAILABLE"
-		if errors.Is(err, streaming.ErrNotFound) || errors.Is(err, streaming.ErrUnsupported) {
-			status = "PERMANENT_UNAVAILABLE"
+		now := time.Now()
+		next := s.nextReadLog.Load()
+		if now.UnixNano() >= next && s.nextReadLog.CompareAndSwap(next, now.Add(10*time.Second).UnixNano()) {
+			slog.Warn("stream_source_error", "video", key, "duringRead", duringRead, "reason", streaming.SafeError(err))
+		}
+		status := sourceFailureStatus(err, duringRead)
+		if status == "" {
+			return
+		}
+		if status == "PERMANENT_UNAVAILABLE" {
 			_ = s.store.Update(func(st *catalogue.State) error {
 				if st.Videos[sourceKey] == record {
 					delete(st.Videos, sourceKey)
@@ -191,7 +212,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	done()
 	if err != nil {
 		if ctx.Err() == nil {
-			reportError(err)
+			reportError(err, false)
 		}
 		respond(w, 502, map[string]string{"message": streaming.SafeError(err)})
 		return
@@ -199,7 +220,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer backend.Close()
 	// No artificial video bitrate cap: backpressure and bounded parts control
 	// buffering while the source and available network determine throughput.
-	handler, err := streaming.NewHandler(backend.RequestProvider(), streaming.HTTPOptions{TrustedInternal: true, MessageID: record.MessageID, ChunkSize: 256 * 1024, SteadyChunkSize: streaming.TelegramWindow, Concurrency: 1, RequestTimeout: 3 * time.Hour, WriteTimeout: 15 * time.Second, OnSourceError: reportError, OnSourceReady: func() { s.authorization.Source(key, "AVAILABLE") }})
+	handler, err := streaming.NewHandler(backend.RequestProvider(), streaming.HTTPOptions{TrustedInternal: true, MessageID: record.MessageID, ChunkSize: 256 * 1024, SteadyChunkSize: streaming.TelegramWindow, Concurrency: 1, RequestTimeout: 3 * time.Hour, WriteTimeout: 15 * time.Second, OnSourceError: func(err error) { reportError(err, true) }, OnSourceReady: func() { s.authorization.Source(key, "AVAILABLE") }})
 	if err != nil {
 		respond(w, 500, map[string]string{"message": "Stream initialization failed"})
 		return

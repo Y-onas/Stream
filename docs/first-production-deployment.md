@@ -113,7 +113,7 @@ Do not rename `DATA_BASE_URL` or Clerk variables. Do not use a second empty data
 | `PLAYBACK_CHECK_INTERVAL` | Go | Optional | No | `15s`, accepted one–15 seconds |
 | `PLAYBACK_CLOCK_TOLERANCE_SECONDS` | API | Optional | No | `30`, accepted zero–30; does not extend expired grants |
 | `PLAYBACK_CLOCK_TOLERANCE` | Go | Optional | No | `30s`, matching bounded policy |
-| `PLAYBACK_SESSION_UPSTREAM_LIMIT` | API | Optional | No | `1` or `2` parallel requests per playback; stored policy can override; not a global viewer cap |
+| `PLAYBACK_SESSION_UPSTREAM_LIMIT` | API | Optional | No | Defaults to `2` parallel requests per playback so a new seek can overlap the previous request briefly. A stored lower limit is honored. |
 | `PLAYBACK_DRAIN` | API | Optional | No | `0`; `1` manually pauses new playback while preserving recovery |
 | `ADMIN_BASE` | Admin build | Build-time, fixed by Dockerfile | No | `/hub-console/`; do not change for a hostname change |
 

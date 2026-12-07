@@ -2,16 +2,16 @@ import {useEffect,useLayoutEffect,useId,useRef,useState} from 'react';
 import {Play,Pause,RotateCcw,RotateCw,Volume2,VolumeX,Settings,Maximize,Minimize,ChevronLeft,ChevronRight,Check,X} from 'lucide-react';
 import {PLAYBACK_RATES,setPlaybackSpeed,setSoundEnabled,originalQuality,playerTime} from '../services/player-preferences.mjs';
 
-export function PlayerControls({player,mediaKey,ready,disabled,starting=false,onSeekBy,onSeekTo}){
+export function PlayerControls({player,mediaKey,ready,disabled,starting=false,onPlay,onSeekBy,onSeekTo}){
  const [media,setMedia]=useState({paused:true,position:0,duration:0,buffered:0,volume:1,sound:true,rate:1,quality:'Original stream'}),[visible,setVisible]=useState(true),[settings,setSettings]=useState(null),[fullscreen,setFullscreen]=useState(false),[notice,setNotice]=useState('');
  const prefs=useRef({rate:1,muted:false,volume:1,lastVolume:1}),pendingSeek=useRef(null),hideTimer=useRef(null),settingsRef=useRef(null),trigger=useRef(null),interacting=useRef(false),latest=useRef(null),panelId=useId();
- latest.current={onSeekBy,onSeekTo,disabled,ready,settings};
+ latest.current={onPlay,onSeekBy,onSeekTo,disabled,ready,settings};
  function reveal(){setVisible(true);clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>{const el=player.current,frame=el?.closest('.player-frame');if(el&&!el.paused&&!latest.current.settings&&!interacting.current&&!frame?.matches(':focus-visible')&&!frame?.querySelector(':focus-visible'))setVisible(false);},3000);}
  function closeSettings(restore=true){setSettings(null);if(restore)trigger.current?.focus();reveal();}
  // A user gesture must be allowed to start loading even before metadata exists.
  // Only seeking needs a known duration; gating Play on it can strand a browser
  // that deferred preload, especially on a slow source or a mobile connection.
- function togglePlay(){const el=player.current;if(!el||latest.current.disabled)return;if(el.paused){void el.play().then(()=>setNotice('')).catch(error=>{if(error.name!=='AbortError')setNotice('Press Play to start this video.');});}else el.pause();reveal();}
+ function togglePlay(){const el=player.current;if(!el||latest.current.disabled)return;if(el.paused){void (latest.current.onPlay?.()??el.play()).then(()=>setNotice('')).catch(error=>{if(error.name!=='AbortError')setNotice('Press Play to start this video.');});}else el.pause();reveal();}
  function showSeek(target){if(Number.isFinite(target)){pendingSeek.current=target;setMedia(old=>({...old,position:target}));}reveal();}
  function seekBy(seconds){if(latest.current.disabled||!latest.current.ready)return;showSeek(latest.current.onSeekBy(seconds));}
  function sound(enabled){const el=player.current;if(!el)return;setSoundEnabled(el,enabled,prefs.current.lastVolume);prefs.current.muted=el.muted;prefs.current.volume=el.volume;reveal();}
