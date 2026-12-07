@@ -152,7 +152,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			upstreamError(w, ErrUnavailable)
 			return
 		}
-		part, err = ReadChunk(ctx, reader, file.Size, selected.Start, selected.End, h.opts.ChunkSize)
+		part, err = ReadChunk(ctx, reader, file.Size, selected.Start, selected.End, partSizeForLength(h.opts.ChunkSize, selected.Length()))
 		if err != nil {
 			if ctx.Err() == nil && h.opts.OnSourceError != nil {
 				h.opts.OnSourceError(err)
@@ -239,15 +239,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		part = nil
-		// Keep startup and small seek/probe ranges small, then amortize Telegram
-		// round trips with larger parts. ReadChunk aligns within one 1 MiB window
-		// and slices off any prefix already sent. That bounded one-time overlap
-		// avoids many small RPCs before the next aligned window. Only one part is live.
+		// Use the largest aligned part up to the steady size. Stepping up at
+		// aligned positions avoids downloading the startup bytes a second time.
 		chunkSize := h.opts.ChunkSize
 		if steady := h.opts.SteadyChunkSize; steady > chunkSize && selected.End-position+1 >= int64(steady) {
 			chunkSize = steady
+			for chunkSize > h.opts.ChunkSize && position%int64(chunkSize) != 0 {
+				chunkSize /= 2
+			}
 		}
-		part, err = ReadChunk(ctx, reader, file.Size, position, selected.End, chunkSize)
+		part, err = ReadChunk(ctx, reader, file.Size, position, selected.End, partSizeForLength(chunkSize, selected.End-position+1))
 		if err != nil {
 			if ctx.Err() == nil && h.opts.OnSourceError != nil {
 				h.opts.OnSourceError(err)

@@ -35,13 +35,21 @@ func NewTelegramBackend(ctx context.Context, client *telegram.Client, source dis
 	return newTelegramBackend(ctx, client, source, messageID, newDCPools(client, concurrency), true, partTimeout)
 }
 
-// Borrow transports belonging to this Telegram runtime, never another account.
+// Borrow transports and share identical reads within this Telegram runtime.
 // Closing this backend must not close other viewers' connections.
 func NewTelegramBackendWithConnections(ctx context.Context, client *telegram.Client, source discovery.Source, messageID int, connections *FileConnections, partTimeout time.Duration) (*TelegramBackend, error) {
 	if client == nil || connections == nil || connections.client != client || partTimeout <= 0 {
 		return nil, ErrMetadata
 	}
-	return newTelegramBackend(ctx, client, source, messageID, connections.pools, false, partTimeout)
+	backend, err := newTelegramBackend(ctx, client, source, messageID, connections.pools, false, partTimeout)
+	if err != nil {
+		return nil, err
+	}
+	fetch := backend.get
+	backend.get = func(ctx context.Context, dc int, request *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
+		return connections.parts.get(ctx, dc, request, partTimeout, fetch)
+	}
+	return backend, nil
 }
 
 func newTelegramBackend(ctx context.Context, client *telegram.Client, source discovery.Source, messageID int, pools *dcPools, ownsPools bool, partTimeout time.Duration) (*TelegramBackend, error) {

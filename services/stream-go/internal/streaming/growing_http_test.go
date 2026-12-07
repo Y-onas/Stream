@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 )
@@ -57,8 +58,16 @@ func TestSmallStartupThenLargerParts(t *testing.T) {
 	if w.first != 64*1024 || w.largest > 64*1024 || !bytes.Equal(w.Body.Bytes(), data) {
 		t.Fatal("startup part enlarged or output corrupted", w.first)
 	}
-	if len(parts) != 5 || parts[0].size != 256*1024 || parts[1].size != TelegramWindow {
-		t.Fatalf("expected five RPCs instead of sixteen 256 KiB RPCs: %+v", parts)
+	want := []part{
+		{0, 256 * 1024},
+		{256 * 1024, 256 * 1024},
+		{512 * 1024, 512 * 1024},
+		{TelegramWindow, TelegramWindow},
+		{2 * TelegramWindow, TelegramWindow},
+		{3 * TelegramWindow, TelegramWindow},
+	}
+	if !slices.Equal(parts, want) {
+		t.Fatalf("expected aligned parts with no bytes fetched twice: %+v", parts)
 	}
 	for _, value := range []string{"bytes=101-200", "bytes=65530-65540", "bytes=1048570-1048590", "bytes=300123-3500000", "bytes=-17"} {
 		parts = nil
@@ -72,8 +81,15 @@ func TestSmallStartupThenLargerParts(t *testing.T) {
 		}
 		if rangeValue.Length() < TelegramWindow {
 			for _, request := range parts {
-				if request.size != 256*1024 {
+				if request.size > 256*1024 {
 					t.Fatal("small range fetched a large part", parts)
+				}
+			}
+		}
+		if rangeValue.Length() <= minPartSize {
+			for _, request := range parts {
+				if request.size != minPartSize {
+					t.Fatal("tiny range fetched more than the smallest allowed part", parts)
 				}
 			}
 		}

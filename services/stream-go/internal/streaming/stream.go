@@ -8,6 +8,7 @@ import (
 )
 
 const TelegramWindow = 1024 * 1024
+const minPartSize = 4096
 
 var (
 	ErrNotFound    = errors.New("selected message is missing or inaccessible")
@@ -39,10 +40,17 @@ type PartReader interface {
 }
 
 func ValidateChunk(size int) error {
-	if size < 4096 || size > TelegramWindow || TelegramWindow%size != 0 {
+	if size < minPartSize || size > TelegramWindow || TelegramWindow%size != 0 {
 		return errors.New("chunk size must be a power of two from 4096 through 1048576 bytes")
 	}
 	return nil
+}
+
+func partSizeForLength(maxSize int, length int64) int {
+	for maxSize > minPartSize && length <= int64(maxSize/2) {
+		maxSize /= 2
+	}
+	return maxSize
 }
 
 // ReadChunk aligns down to the configured Telegram part boundary, then returns

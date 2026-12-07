@@ -7,10 +7,17 @@ gotd v0.163.0 dependency is unchanged: the implementation reuses its existing
 pool for each request. The first request to a data center still needs setup;
 subsequent requests can use its established connections.
 
-This is transport reuse only. No video segments are retained on the VPS or
-added to browser storage. Each request still verifies its signed grant before
-creating a backend, resolves current document metadata, and owns its reader,
-file reference, position, deadline and cancellation. Existing VIP membership,
+Each request verifies its signed grant before creating a backend, resolves
+current document metadata, and owns its reader, file reference, position,
+deadline and cancellation. Requests for the same Telegram document, reference
+and byte range can share a Telegram read already in progress. Completed reads
+leave the lookup immediately, and the last departing reader cancels unfinished
+work. Video bytes only pass through bounded response buffers. This creates no
+disk or browser cache, and the VPS still sends each viewer their own stream.
+
+Small Range probes request smaller Telegram parts. Long streams start with a
+256 KiB part, grow at aligned offsets up to 1 MiB, and avoid reading the startup
+bytes again when increasing part size. Existing VIP membership,
 renewal/revocation, per-account session enforcement, leases, progress, Range
 requests and analytics are unchanged. A request's backend close does not close
 the shared pool or stop other viewers.

@@ -15,10 +15,12 @@ var activeDCPools atomic.Int64
 func ActiveDCPools() int64 { return activeDCPools.Load() }
 
 // FileConnections owns reusable transports for exactly one Telegram client.
-// It contains no video bytes, playback grants, or shared reader positions.
+// It also coordinates concurrent requests for identical Telegram file parts.
 type FileConnections struct {
 	client *telegram.Client
 	pools  *dcPools
+	parts  partRequests
+	cancel context.CancelFunc
 	stop   func() bool
 }
 
@@ -30,14 +32,16 @@ func NewFileConnections(ctx context.Context, client *telegram.Client, connection
 		return nil, err
 	}
 	pools := newDCPools(client, connections)
+	ctx, cancel := context.WithCancel(ctx)
 	pools.lifetime = ctx
-	owner := &FileConnections{client: client, pools: pools}
+	owner := &FileConnections{client: client, pools: pools, parts: partRequests{lifetime: ctx}, cancel: cancel}
 	owner.stop = context.AfterFunc(ctx, pools.close)
 	return owner, nil
 }
 
 func (c *FileConnections) Close() {
 	c.stop()
+	c.cancel()
 	c.pools.close()
 }
 
