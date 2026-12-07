@@ -1,10 +1,39 @@
-.player-frame:fullscreen{width:100%;height:100%;aspect-ratio:auto;border:0;border-radius:0;background:#000}
+.player-screen{position:absolute;inset:0}
+.player-frame[data-fullscreen]{width:100%;height:100%;aspect-ratio:auto;border:0;border-radius:0;background:#000}
+.player-frame[data-fullscreen=viewport]{position:fixed;inset:0;z-index:1000}
+body:has(.player-frame[data-fullscreen=viewport]){overflow:hidden}
+.player-frame[data-fullscreen] .player-screen{
+ --screen-width:100vw;--screen-height:100vh;--video-ratio:calc(16 / 9);
+}
+@supports(height:100dvh){
+ .player-frame[data-fullscreen] .player-screen{--screen-width:100dvw;--screen-height:100dvh}
+}
+.player-frame[data-orientation=portrait] .player-screen{--video-ratio:calc(9 / 16)}
+.player-frame[data-fullscreen] .player-screen>video{
+ position:absolute;inset:0;margin:auto;
+ width:min(100%,calc(var(--screen-height) * var(--video-ratio)));
+ height:min(100%,calc(var(--screen-width) / var(--video-ratio)));
+ object-fit:contain;
+}
+@media(orientation:portrait) and (pointer:coarse){
+ /* Keep the whole control bar usable when the device cannot lock to landscape. */
+ .player-frame[data-orientation=landscape] .player-screen{
+  --screen-width:100vh;--screen-height:100vw;
+  inset:50% auto auto 50%;width:var(--screen-width);height:var(--screen-height);
+  transform:translate(-50%,-50%) rotate(90deg);
+ }
+ @supports(height:100dvh){
+  .player-frame[data-orientation=landscape] .player-screen{--screen-width:100dvh;--screen-height:100dvw}
+ }
+}
 .player-frame .player-controls{position:absolute;inset:auto 0 0;padding:34px 16px 9px;background:linear-gradient(transparent,#000b 45%,#000e);color:#fff;z-index:3;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s}
+.player-frame[data-fullscreen] .player-controls{z-index:6}
 .player-frame .player-controls.is-visible,.player-frame .player-controls:has(:focus-visible){opacity:1;visibility:visible}
 .player-frame .player-control-row{display:flex;align-items:center;gap:3px;min-width:0}
 .player-frame .player-control{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:0 0 44px;width:44px;height:44px;padding:0;border:0;border-radius:9px;color:#fff;background:transparent;transition:background .15s,color .15s}
 .player-frame .player-control:hover,.player-frame .player-control.selected{background:#ffffff20}
 .player-frame .player-control:active{background:#ffffff35;transform:scale(.96)}
+.player-frame .player-orientation[aria-pressed=true]{color:#ff9f30;background:#ff9f302b}
 .player-frame .player-control:disabled{opacity:.4}
 .player-frame :is(button,input):focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
 .player-frame .player-skip>span{position:absolute;inset:0;display:grid;place-items:center;font-size:9px;font-weight:750;padding-top:3px}
@@ -22,6 +51,7 @@
 .player-frame .player-center-play{position:absolute;z-index:2;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:66px;height:66px;border:1px solid #ffffff40;border-radius:50%;background:#151515bc;backdrop-filter:blur(8px);color:#fff;display:grid;place-items:center;padding-left:6px;transition:background .15s}
 .player-frame .player-center-play:hover{background:#96651cdd}
 .player-frame .player-settings{position:absolute;right:16px;bottom:87px;z-index:4;width:300px;max-width:calc(100% - 32px);max-height:calc(100% - 100px);display:flex;flex-direction:column;overflow:hidden;border:1px solid #ffffff20;border-radius:14px;background:#191919f5;box-shadow:0 12px 40px #0008;color:#f6f6f6;backdrop-filter:blur(14px);font-size:13px}
+.player-frame[data-fullscreen] .player-settings{z-index:7;bottom:78px;max-height:calc(100% - 94px)}
 .player-frame .player-settings header{display:flex;align-items:center;gap:2px;flex-shrink:0;min-height:44px;padding:3px 7px 3px 15px;border-bottom:1px solid #ffffff15}
 .player-frame .player-settings header strong{font-size:13px;font-weight:650;flex:1}
 .player-frame .player-settings header .player-control{width:36px;height:36px;flex-basis:36px}
@@ -54,4 +84,5 @@
  .player-frame .player-center-play{width:54px;height:54px}
 }
 @media(max-width:360px){.player-frame .player-total-time{display:none}}
+@media(max-width:320px){.player-frame[data-fullscreen] .player-control-row>.player-control{flex-basis:40px;width:40px}}
 @media(prefers-reduced-motion:reduce){.player-frame .player-controls,.player-frame .player-control,.player-frame .player-center-play,.player-frame .player-switch:after{transition:none}}

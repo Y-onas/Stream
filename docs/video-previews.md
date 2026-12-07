@@ -16,12 +16,15 @@ unchanged.
 
 `GET /api/videos/:id/thumbnail` accepts only an existing catalogue key, behind the
 same gateway/origin checks as playback. It returns JPEG (200), pending (202 with
-Retry-After), or unavailable (404). HEAD never starts a generation job. Clients
+Retry-After), or unavailable (404). Catalogue entries include a versioned cover
+URL. A matching ETag revalidates a cached cover after the visibility check,
+without starting another extraction. HEAD never starts a generation job. Clients
 cannot supply a URL, filename, timestamp, filter, command or Telegram peer/hash.
 
 The browser starts extraction automatically when a video card nears the
-viewport. It polls pending work and releases its image URL on unmount. Failed work keeps the
-existing fallback and is held for five minutes before allowing another attempt.
+viewport. Cards for the same cover share a bounded poll with backoff. The browser
+reuses completed JPEGs when returning to the page. Temporary source failures can
+retry shortly, and decode failures keep the existing fallback for five minutes.
 
 FFmpeg has no Telegram credentials in its command arguments. It receives a random,
 job-scoped loopback URL. This broker requests only finite authenticated byte
@@ -38,17 +41,19 @@ throughout a job to avoid mixing a replaced file's bytes, and enforces:
 - Eight seconds of input per attempt, two sampled frames per second, at most one
   320×180 JPEG with its original proportions, capped at 256 KiB.
 
-When duration is known, candidate timestamps come from 15%, 40% and 65% of duration
-(capped at 90 seconds). Otherwise it tries 90, 30 and 5 seconds. Near-black,
+When duration is known, the 15%, 40% and 65% candidates are capped at 5, 25 and
+90 seconds respectively. Otherwise it tries 5, 25 and 90 seconds. Near-black,
 near-white and low-entropy/blank frames are rejected before FFmpeg's histogram
 thumbnail selector chooses among the remaining samples. This is a heuristic:
 title sequences or loading graphics with image detail can still qualify. A file
 without usable seek indexes may exceed the budget and retain its fallback rather
 than download the full movie.
 
-Only completed JPEGs are cached, in API memory: an LRU budget of 16 MiB, 30-minute
-TTL. No video file or chunk is stored on VPS disk. Restarting the API regenerates
-previews on demand. Existing dedicated artwork, if present, is preserved.
+Only completed JPEGs are cached, in API memory with a 16 MiB LRU budget and
+six-hour TTL, and in the browser's private image cache. No video file or chunk is
+stored on VPS disk. After an API restart, browsers with a cached JPEG can
+revalidate it and other browsers generate it on demand. Dedicated artwork takes
+precedence, with automatic extraction if the artwork fails to load.
 
 ## Runtime dependency
 

@@ -2,6 +2,7 @@ import http from 'node:http';
 import {timingSafeEqual} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {createThumbnailService} from './thumbnails.mjs';
+import {thumbnailKey} from './thumbnail-key.mjs';
 import {applicationConfig} from './config.mjs';
 import {createDatabase} from './database.mjs';
 import {createApplication} from './application.mjs';
@@ -94,15 +95,27 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
         if(await application.handle(req,res,url))return;
         const image=/^\/api\/videos\/([\w-]+)\/(thumbnail|artwork)$/.exec(url.pathname);
         if(!image||!['GET','HEAD'].includes(req.method))throw new HttpError(404,'Not found');
-        if(url.search)throw new HttpError(400,'Image query parameters are not supported.');
+        const version=url.searchParams.get('v');
+        if(url.search&&(image[2]!=='thumbnail'||url.searchParams.size!==1||!version||!/^[a-f0-9]{64}$/.test(version)))throw new HttpError(400,'Invalid image query parameters.');
         const video=await application.authorizeMedia(req,res,image[1]);
         if(image[2]==='artwork')throw new HttpError(404,'No artwork available.');
+        const key=thumbnailKey(video);
+        if(version&&version!==key)throw new HttpError(404,'This cover has been replaced.');
+        const tag=`"${key}"`,headers={'ETag':`W/${tag}`,'Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'};
+        // The client can reuse the image it already has for this version even
+        // after the worker has lost its in-memory copy. Visibility is checked above.
+        const validators=(req.headers['if-none-match']||'').split(',').map(value=>value.trim().replace(/^W\//,''));
+        if(validators.includes(tag)){res.writeHead(304,headers);return res.end();}
         const preview=thumbnails.get({...video,sizeBytes:Number(video.sizeBytes)},{generate:req.method==='GET'});
         if(preview.status==='ready'){
-          res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':preview.bytes.length,'Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'});
+          if(validators.includes('*')){res.writeHead(304,headers);return res.end();}
+          res.writeHead(200,{...headers,'Content-Type':'image/jpeg','Content-Length':preview.bytes.length});
           return res.end(req.method==='HEAD'?undefined:preview.bytes);
         }
-        if(preview.status==='pending'||preview.status==='busy'){res.setHeader('Retry-After','3');return json(res,202,{status:'pending'});}
+        if(preview.status==='pending'||preview.status==='busy'){
+          const retryAfter=preview.expires?Math.max(3,Math.ceil((preview.expires-Date.now())/1000)):3;
+          res.setHeader('Retry-After',String(retryAfter));return json(res,202,{status:'pending'});
+        }
         throw new HttpError(404,'No suitable video preview available.');
       }
       if(!['GET','HEAD'].includes(req.method)||url.search||req.headers['transfer-encoding']||Number(req.headers['content-length']||0)>0)throw new HttpError(400,'Invalid stream request.');

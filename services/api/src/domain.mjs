@@ -1,5 +1,6 @@
 import {randomBytes,createHash,scrypt as scryptCallback,timingSafeEqual} from 'node:crypto';
 import {promisify} from 'node:util';
+import {thumbnailKey} from './thumbnail-key.mjs';
 const rawScrypt=promisify(scryptCallback);let cryptoWork=0;
 async function scrypt(...args){if(cryptoWork)throw new HttpError(503,'Account security is busy. Please try again shortly.');cryptoWork++;try{return await rawScrypt(...args);}finally{cryptoWork--;}}
 export class HttpError extends Error {constructor(status,message,code){super(message);this.status=status;this.code=code;}}
@@ -9,7 +10,7 @@ export const sessionTokenHash=(value,config)=>hash(config.sslipFullTest?`${confi
 export const token=()=>randomBytes(32).toString('hex');
 export const isUUID=value=>typeof value==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 export const userDTO=user=>({id:user.id,username:user.username,displayName:user.displayName||null,status:user.status,createdAt:user.createdAt});
-export const videoDTO=v=>({id:v.publicId,accessType:v.accessType,title:v.titleOverride??v.title,titleUnverified:v.titleOverride?false:v.titleUnverified,description:v.descriptionOverride??v.description,filename:v.filename,mimeType:v.mimeType,sizeBytes:Number(v.sizeBytes),uploadedAt:v.uploadedAt,durationSeconds:v.durationSeconds,artwork:v.artwork,...(v._count?{viewCount:v._count.views}:{})});
+export const videoDTO=v=>({id:v.publicId,accessType:v.accessType,title:v.titleOverride??v.title,titleUnverified:v.titleOverride?false:v.titleUnverified,description:v.descriptionOverride??v.description,filename:v.filename,mimeType:v.mimeType,sizeBytes:Number(v.sizeBytes),uploadedAt:v.uploadedAt,durationSeconds:v.durationSeconds,artwork:v.artwork,thumbnailUrl:`/api/videos/${v.publicId}/thumbnail?v=${thumbnailKey(v)}`,...(v._count?{viewCount:v._count.views}:{})});
 export function username(value){if(typeof value!=='string'||!/^[A-Za-z][A-Za-z0-9_]{2,29}$/.test(value.trim()))throw new HttpError(400,'Use 3–30 letters, numbers or underscores, starting with a letter.','INVALID_USERNAME');return {username:value.trim(),usernameCanonical:value.trim().toLowerCase()};}
 export function password(value){if(typeof value!=='string'||value.length<12||value.length>128||Buffer.byteLength(value)>512)throw new HttpError(400,'Use a password between 12 and 128 characters.','INVALID_PASSWORD');return value;}
 export async function hashPassword(value){const salt=randomBytes(16).toString('hex');const key=await scrypt(value,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024});return `scrypt$32768$8$1$${salt}$${key.toString('hex')}`;}

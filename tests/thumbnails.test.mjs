@@ -62,7 +62,7 @@ test('thumbnail jobs deduplicate, serialize, cache failures and invalidate chang
   assert.equal(peak,1);assert.equal(calls,2);assert.equal(service.get(video).bytes,jpeg);assert.equal(calls,2);
   let failures=0;const failed=createThumbnailService({streamOrigin:'http://unused',streamToken:'x',logger:()=>{},extract:async()=>{failures++;throw Error('Unsupported video');}});t.after(()=>failed.close());
   const entry=failed.get(video);await ready(()=>entry.status==='unavailable');failed.get(video);assert.equal(failures,3);
-  assert.deepEqual(sampleTimes(2),[.3,.8,1.3]);assert.deepEqual(sampleTimes(null),[90,30,5]);
+  assert.deepEqual(sampleTimes(2),[.3,.8,1.3]);assert.deepEqual(sampleTimes(null),[5,25,90]);assert.deepEqual(sampleTimes(3600),[5,25,90]);
   const args=frameArguments('http://127.0.0.1:123/job',30);assert.ok(args.includes('http,tcp'));assert.ok(args.includes('8'));assert.ok(args.some(v=>v.includes('blackframe')));
 });
 
@@ -74,17 +74,26 @@ test('transient stream errors retry while cancellation stops further requests',a
   calls=0;await assert.rejects(readVideoRange({...options,signal:AbortSignal.timeout(20),fetcher:async()=>{calls++;return new Response('Busy',{status:503});}}));assert.equal(calls,1);
 });
 
-test('thumbnail API authenticates and validates catalogue identity before any extraction',async t=>{
-  const calls=[];let state='pending',closed=false;
+test('thumbnail API gates extraction and cached cover validation on catalogue visibility',async t=>{
+  const calls=[];let state='pending',closed=false,visible=true;
   const thumbnails={get(v,options){calls.push({v,options});return {status:state,bytes:jpeg};},close(){closed=true;}};
-  const handler=createAPI({streamOrigin:'http://private',streamToken:'s'.repeat(40),gatewayToken:'g'.repeat(40),application:{close:async()=>{},handle:async()=>false,authorizeMedia:async(req,res,id)=>{if(id!==video.id)throw Object.assign(Error('Not found'),{status:404});return video;}},thumbnails,fetcher:async()=>new Response(JSON.stringify({items:[video]}))});
+  const handler=createAPI({streamOrigin:'http://private',streamToken:'s'.repeat(40),gatewayToken:'g'.repeat(40),application:{close:async()=>{},handle:async()=>false,authorizeMedia:async(req,res,id)=>{if(!visible||id!==video.id)throw Object.assign(Error('Not found'),{status:404});return video;}},thumbnails,fetcher:async()=>new Response(JSON.stringify({items:[video]}))});
   const server=http.createServer(handler);server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{handler.close();server.closeAllConnections();server.close();assert.equal(closed,true);});
-  const root=`http://127.0.0.1:${server.address().port}`,get=(path,options={})=>fetch(root+path,{...options,headers:{'x-gateway-token':'g'.repeat(40)}});
+  const root=`http://127.0.0.1:${server.address().port}`,get=(path,options={})=>fetch(root+path,{...options,headers:{'x-gateway-token':'g'.repeat(40),...options.headers}});
   assert.equal((await fetch(root+'/api/videos/channel-42-3/thumbnail')).status,401);
   assert.equal((await get('/api/videos/unknown/thumbnail')).status,404);
   assert.equal((await get('/api/videos/channel-42-3/thumbnail?url=https://elsewhere')).status,400);assert.equal(calls.length,0);
-  const pending=await get('/api/videos/channel-42-3/thumbnail');assert.equal(pending.status,202);assert.equal(pending.headers.get('retry-after'),'3');
-  state='ready';const image=await get('/api/videos/channel-42-3/thumbnail');assert.equal(image.headers.get('content-type'),'image/jpeg');assert.deepEqual(Buffer.from(await image.arrayBuffer()),jpeg);
+  const versioned=`/api/videos/${video.id}/thumbnail?v=${thumbnailKey(video)}`;
+  assert.equal((await get(`/api/videos/${video.id}/thumbnail?v=${'0'.repeat(64)}`)).status,404);assert.equal(calls.length,0);
+  const pending=await get(versioned);assert.equal(pending.status,202);assert.equal(pending.headers.get('retry-after'),'3');assert.equal(pending.headers.get('cache-control'),'no-store');
+  state='ready';const image=await get(versioned);assert.equal(image.headers.get('content-type'),'image/jpeg');assert.deepEqual(Buffer.from(await image.arrayBuffer()),jpeg);
+  const tag=image.headers.get('etag');assert.ok(tag);assert.equal(image.headers.get('cache-control'),'private, max-age=300');
   const head=await get('/api/videos/channel-42-3/thumbnail',{method:'HEAD'});assert.equal(head.status,200);assert.equal((await head.arrayBuffer()).byteLength,0);assert.equal(calls.at(-1).options.generate,false);
-  state='unavailable';assert.equal((await get('/api/videos/channel-42-3/thumbnail')).status,404);
+  state='unavailable';const beforeValidation=calls.length;
+  assert.equal((await get(versioned,{headers:{'If-None-Match':tag}})).status,304);
+  assert.equal(calls.length,beforeValidation,'a cached image can be validated without worker regeneration');
+  visible=false;
+  assert.equal((await get(versioned,{headers:{'If-None-Match':tag}})).status,404);
+  visible=true;
+  assert.equal((await get('/api/videos/channel-42-3/thumbnail')).status,404);
 });

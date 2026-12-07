@@ -10,11 +10,11 @@ import {once} from 'node:events';
 import {spawn,execFileSync} from 'node:child_process';
 const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',ffmpeg=process.env.FFMPEG_PATH||path.resolve('.tools/ffmpeg/bin/ffmpeg.exe');
 
-test('real browser over HTTP recovers opening hangs, rapid taps and long seeks in one session',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome)||!existsSync(ffmpeg),timeout:105000},async t=>{
+test('real browser over HTTP recovers seeks and switches fullscreen orientation in one session',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome)||!existsSync(ffmpeg),timeout:105000},async t=>{
  const directory=await mkdtemp(path.join(tmpdir(),'hh-seeking-')),clip=path.join(directory,'fixture.mp4'),profile=path.join(directory,'browser');
  let child;t.after(async()=>{child?.kill();await new Promise(resolve=>setTimeout(resolve,500));assert.ok(path.resolve(directory).startsWith(path.resolve(tmpdir())+path.sep));await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
  // Test-only synthetic media; production originals are never transcoded/cached.
- execFileSync(ffmpeg,['-v','error','-f','lavfi','-i','testsrc2=s=208x116:r=12:d=480','-c:v','libx264','-preset','ultrafast','-crf','26','-g','12','-pix_fmt','yuv420p','-movflags','+faststart','-an','-y',clip],{windowsHide:true,timeout:25000});
+ execFileSync(ffmpeg,['-v','error','-f','lavfi','-i','testsrc2=s=108x192:r=12:d=480','-c:v','libx264','-preset','ultrafast','-crf','26','-g','12','-pix_fmt','yuv420p','-movflags','+faststart','-an','-y',clip],{windowsHide:true,timeout:25000});
  const bytes=await readFile(clip),video={id:randomUUID(),title:'Seeking fixture',filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:bytes.length,durationSeconds:480,uploadedAt:new Date().toISOString(),accessType:'FREE'},id=randomUUID(),stream=`/api/playback/${id}/stream`,assets=path.resolve('apps/web/dist');
  let authorizations=0,getFailures=0,headFailures=0,rejected=0,mediaRequests=0,headRequests=0,openingStalled=false,openingClosed=false,stallSeek=false,stalled=0,stalledClosed=false;
  const heartbeats=[];
@@ -57,7 +57,7 @@ test('real browser over HTTP recovers opening hangs, rapid taps and long seeks i
  const pages=await(await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json(),socket=new WebSocket(pages.find(page=>page.type==='page').webSocketDebuggerUrl);await once(socket,'open');t.after(()=>socket.close());let next=0;const pending=new Map();
  socket.addEventListener('message',event=>{const data=JSON.parse(event.data);if(data.id){const task=pending.get(data.id);pending.delete(data.id);data.error?task.reject(Error(data.error.message)):task.resolve(data.result);}});
  const cdp=(method,params={})=>new Promise((resolve,reject)=>{const id=++next;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
- const evaluate=async expression=>{const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});assert.equal(result.exceptionDetails,undefined);return result.result.value;};
+ const evaluate=async (expression,userGesture=false)=>{const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture});assert.equal(result.exceptionDetails,undefined);return result.result.value;};
  await cdp('Page.enable');await cdp('Page.navigate',{url:`${origin}/video/${video.id}`});
  await wait(()=>evaluate('(()=>{const el=document.querySelector("video");return el&&!el.error&&!el.paused&&el.currentTime>0;})()'),'playback starts after the initial Range hangs');
  assert.equal(openingClosed,true,'startup recovery cancels the stalled request');
@@ -91,4 +91,44 @@ test('real browser over HTTP recovers opening hangs, rapid taps and long seeks i
  assert.equal(stalledClosed,true,'recovery must cancel the abandoned Range request');
  assert.equal(await evaluate('!!document.querySelector(".player-error")'),false);assert.equal(authorizations,1);
  await wait(()=>heartbeats.some(report=>report.position>420&&report.playedSeconds>1&&!report.seeking),'post-seek playing time is reported for views');
+
+ const button=label=>`document.querySelector('[aria-label="${label}"]')`;
+ const click=label=>evaluate(`${button(label)}.click();true`,true);
+ const orientation=()=>evaluate(`(() => {
+   const frame=document.querySelector('.player-frame'),video=frame.querySelector('video'),toggle=frame.querySelector('.player-orientation');
+   return {mode:frame.dataset.fullscreen,portrait:toggle?.getAttribute('aria-pressed'),color:toggle&&getComputedStyle(toggle).color,ratio:video.offsetWidth/video.offsetHeight,videoIsOriginal:video===window.seekingFixture};
+ })()`);
+ assert.equal(await evaluate(`!!${button('Portrait mode')}`),false);
+ await click('Enter fullscreen');
+ await wait(async()=>(await orientation()).portrait==='false','landscape toggle visible inside fullscreen');
+ // Headless Chrome can deny native fullscreen even with a user gesture.
+ assert.equal(await evaluate('document.fullscreenElement?.classList.contains("player-frame")??false'),(await orientation()).mode==='native');
+ assert.ok(Math.abs((await orientation()).ratio-16/9)<.02);
+ await click('Portrait mode');
+ await wait(async()=>(await orientation()).color==='rgb(255, 159, 48)','portrait icon turns orange');
+ const portrait=await orientation();
+ assert.equal(portrait.portrait,'true');
+ assert.ok(Math.abs(portrait.ratio-9/16)<.02);
+ await click('Portrait mode');
+ await wait(async()=>(await orientation()).color==='rgb(255, 255, 255)','landscape icon returns to its normal color');
+ const landscape=await orientation();
+ assert.equal(landscape.portrait,'false');
+ assert.ok(Math.abs(landscape.ratio-16/9)<.02);
+ assert.equal(landscape.videoIsOriginal,true,'the orientation button does not replace the video');
+ await click('Exit fullscreen');
+ await wait(()=>evaluate(`!document.fullscreenElement&&!${button('Portrait mode')}`),'the toggle is hidden again on exit');
+
+ await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true,screenOrientation:{type:'portraitPrimary',angle:0}});
+ await cdp('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+ await evaluate(`Object.defineProperties(document.querySelector('.player-frame'),{requestFullscreen:{value:undefined},webkitRequestFullscreen:{value:undefined}});true`);
+ await click('Enter fullscreen');
+ await wait(async()=>(await orientation()).mode==='viewport','fullscreen fallback for touch browsers');
+ assert.equal(await evaluate('document.querySelector(".player-screen").offsetWidth>document.querySelector(".player-screen").offsetHeight'),true,'landscape controls rotate to fit an upright phone');
+ await click('Portrait mode');
+ assert.equal((await orientation()).portrait,'true');
+ assert.ok(Math.abs((await orientation()).ratio-9/16)<.02);
+ await click('Exit fullscreen');
+ assert.equal(await evaluate(`!!${button('Portrait mode')}`),false);
+ assert.equal(await evaluate('document.querySelector(".back-link").inert'),false);
+ assert.equal(authorizations,1,'both fullscreen modes keep the same playback session');
 });

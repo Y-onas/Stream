@@ -12,6 +12,7 @@ export interface Video {
   durationSeconds: number | null;
   viewCount?: number;
   artwork: string | null;
+  thumbnailUrl?: string;
 }
 export type Sort = 'latest' | 'most-viewed' | 'longest' | 'oldest';
 export type Period = 'day' | 'week' | 'month';

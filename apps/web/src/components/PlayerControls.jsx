@@ -1,11 +1,11 @@
 import {useEffect,useLayoutEffect,useId,useRef,useState} from 'react';
-import {Play,Pause,RotateCcw,RotateCw,Volume2,VolumeX,Settings,Maximize,Minimize,ChevronLeft,ChevronRight,Check,X} from 'lucide-react';
+import {Play,Pause,RotateCcw,RotateCw,Volume2,VolumeX,Settings,Maximize,Minimize,Smartphone,ChevronLeft,ChevronRight,Check,X} from 'lucide-react';
 import {PLAYBACK_RATES,setPlaybackSpeed,setSoundEnabled,originalQuality,playerTime} from '../services/player-preferences.mjs';
 
-export function PlayerControls({player,mediaKey,ready,disabled,starting=false,onPlay,onSeekBy,onSeekTo}){
- const [media,setMedia]=useState({paused:true,position:0,duration:0,buffered:0,volume:1,sound:true,rate:1,quality:'Original stream'}),[visible,setVisible]=useState(true),[settings,setSettings]=useState(null),[fullscreen,setFullscreen]=useState(false),[notice,setNotice]=useState('');
+export function PlayerControls({player,fullscreen,mediaKey,ready,disabled,starting=false,onPlay,onSeekBy,onSeekTo}){
+ const [media,setMedia]=useState({paused:true,position:0,duration:0,buffered:0,volume:1,sound:true,rate:1,quality:'Original stream'}),[visible,setVisible]=useState(true),[settings,setSettings]=useState(null),[notice,setNotice]=useState('');
  const prefs=useRef({rate:1,muted:false,volume:1,lastVolume:1}),pendingSeek=useRef(null),hideTimer=useRef(null),settingsRef=useRef(null),trigger=useRef(null),interacting=useRef(false),latest=useRef(null),panelId=useId();
- latest.current={onPlay,onSeekBy,onSeekTo,disabled,ready,settings};
+ latest.current={onPlay,onSeekBy,onSeekTo,disabled,ready,settings,fullscreen};
  function reveal(){setVisible(true);clearTimeout(hideTimer.current);hideTimer.current=setTimeout(()=>{const el=player.current,frame=el?.closest('.player-frame');if(el&&!el.paused&&!latest.current.settings&&!interacting.current&&!frame?.matches(':focus-visible')&&!frame?.querySelector(':focus-visible'))setVisible(false);},3000);}
  function closeSettings(restore=true){setSettings(null);if(restore)trigger.current?.focus();reveal();}
  // A user gesture must be allowed to start loading even before metadata exists.
@@ -16,7 +16,7 @@ export function PlayerControls({player,mediaKey,ready,disabled,starting=false,on
  function seekBy(seconds){if(latest.current.disabled||!latest.current.ready)return;showSeek(latest.current.onSeekBy(seconds));}
  function sound(enabled){const el=player.current;if(!el)return;setSoundEnabled(el,enabled,prefs.current.lastVolume);prefs.current.muted=el.muted;prefs.current.volume=el.volume;reveal();}
  function speed(rate){const el=player.current;if(!el)return;try{if(setPlaybackSpeed(el,rate)){prefs.current.rate=rate;setNotice('');setSettings('root');}}catch{setNotice('This browser could not apply that playback speed.');}}
- async function toggleFullscreen(){const frame=player.current?.closest('.player-frame'),el=player.current;if(!frame)return;try{if(document.fullscreenElement)await document.exitFullscreen();else if(frame.requestFullscreen)await frame.requestFullscreen();else if(el.webkitEnterFullscreen)el.webkitEnterFullscreen();else setNotice('Fullscreen is unavailable in this browser.');}catch{setNotice('Fullscreen could not open. Try the fullscreen button again.');}reveal();}
+ function toggleFullscreen(){const controls=latest.current.fullscreen;if(controls.mode||!latest.current.disabled)void controls.toggleFullscreen();reveal();}
  useLayoutEffect(()=>{
   const el=player.current,frame=el?.closest('.player-frame');if(!el||!frame)return;
   pendingSeek.current=null;
@@ -35,10 +35,9 @@ export function PlayerControls({player,mediaKey,ready,disabled,starting=false,on
    if(action===' '||action==='k')togglePlay();else if(action==='arrowleft'||action==='j')seekBy(-10);else if(action==='arrowright'||action==='l')seekBy(10);else if(action==='m')sound(el.muted||el.volume===0);else if(action==='f')void toggleFullscreen();else{el.volume=Math.max(0,Math.min(1,el.volume+(action==='arrowup'?0.05:-0.05)));if(el.volume>0)el.muted=false;reveal();}
   };
   const clickVideo=()=>{togglePlay();frame.focus({preventScroll:true});};
-  const fs=()=>setFullscreen(document.fullscreenElement===frame);
-  frame.addEventListener('keydown',key);frame.addEventListener('pointermove',reveal);frame.addEventListener('pointerdown',reveal);frame.addEventListener('focusin',reveal);el.addEventListener('click',clickVideo);document.addEventListener('fullscreenchange',fs);
-  metadata();fs();el.controls=false;
-  return()=>{for(const [name,fn] of Object.entries(events))el.removeEventListener(name,fn);frame.removeEventListener('keydown',key);frame.removeEventListener('pointermove',reveal);frame.removeEventListener('pointerdown',reveal);frame.removeEventListener('focusin',reveal);el.removeEventListener('click',clickVideo);document.removeEventListener('fullscreenchange',fs);clearTimeout(hideTimer.current);el.controls=true;};
+  frame.addEventListener('keydown',key);frame.addEventListener('pointermove',reveal);frame.addEventListener('pointerdown',reveal);frame.addEventListener('focusin',reveal);el.addEventListener('click',clickVideo);
+  metadata();el.controls=false;
+  return()=>{for(const [name,fn] of Object.entries(events))el.removeEventListener(name,fn);frame.removeEventListener('keydown',key);frame.removeEventListener('pointermove',reveal);frame.removeEventListener('pointerdown',reveal);frame.removeEventListener('focusin',reveal);el.removeEventListener('click',clickVideo);clearTimeout(hideTimer.current);el.controls=true;};
  },[mediaKey]);
  useEffect(()=>{
   if(!settings)return;
@@ -60,7 +59,8 @@ export function PlayerControls({player,mediaKey,ready,disabled,starting=false,on
     <span className="player-time" aria-live="off">{playerTime(position)}<span className="player-total-time"> / {playerTime(media.duration)}</span></span>
     <div className="player-control-spacer"/>
     <button ref={trigger} className={`player-control ${settings?'selected':''}`} aria-label="Player settings" title="Settings" aria-expanded={!!settings} aria-controls={panelId} disabled={disabled} onClick={()=>{setSettings(value=>value?null:'root');reveal();}}><Settings size={22}/>{media.rate!==1&&<span className="player-speed-badge">{media.rate}×</span>}</button>
-    <button className="player-control" aria-label={fullscreen?'Exit fullscreen':'Enter fullscreen'} title="Fullscreen (F)" disabled={disabled} onClick={()=>void toggleFullscreen()}>{fullscreen?<Minimize size={22}/>:<Maximize size={22}/>}</button>
+    {fullscreen.mode&&<button type="button" className="player-control player-orientation" aria-label="Portrait mode" aria-pressed={fullscreen.portrait} title={fullscreen.portrait?'Switch to landscape':'Switch to portrait'} onClick={()=>{fullscreen.togglePortrait();reveal();}}><Smartphone size={22}/></button>}
+    <button className="player-control" aria-label={fullscreen.mode?'Exit fullscreen':'Enter fullscreen'} title="Fullscreen (F)" disabled={!fullscreen.mode&&disabled} onClick={toggleFullscreen}>{fullscreen.mode?<Minimize size={22}/>:<Maximize size={22}/>}</button>
    </div>
   </div>
   {settings&&<div id={panelId} ref={settingsRef} className="player-settings" role="dialog" aria-label="Player settings"><header>{settings!=='root'&&<button className="player-control" aria-label="Back to player settings" onClick={()=>setSettings('root')}><ChevronLeft size={19}/></button>}<strong>{settings==='speed'?'Playback speed':settings==='quality'?'Video quality':'Settings'}</strong><button className="player-control" aria-label="Close player settings" onClick={()=>closeSettings()}><X size={18}/></button></header><div className="player-settings-content">

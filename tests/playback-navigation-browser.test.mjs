@@ -10,11 +10,16 @@ import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 
 const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe';
+// A 16x16 JPEG generated from FFmpeg's test pattern for cache verification.
+const cover=Buffer.from('/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABqAAEBAQAAAAAAAAAAAAAAAAAFAwcBAQEAAAAAAAAAAAAAAAAAAAAGEAABAwQCAgMBAAAAAAAAAAADBAECERIFEwYUIQAWFSIkEQADAQABBAIDAQAAAAAAAAAEAQMCBSEAExEHBjIxIxT/wAARCAAQABADASIAAhEAAxEA/9oADAMBAAIRAxEAPwDLjT5EtzSlFjHuYInUTu6wxACMMZlMY6i0Yhxr5mUkY1do1q7N7biPzvjudkBF/MpdJBftb68yV0bhK7K2VE2I3T2zeO5i673srf49Z40UBFHLce4+0oU/SHEhabjItEjltUiFNvN+ry0YVK7VeEXo/qOOVY+HDY8Y6WrJtdkvjjqCOqGinlpLoo3PS7sdL9anfuWftxV9cr8sfZjSTswRMhiCB8sb/XaqhArDtonf94ZYwzfiacZy9/lbH67oOd+vDMvlBblVIUYcwO11WarasNsFY8V1nREOrwtU0569eDeevf8A/9k=','base64');
 test('real browser over HTTP: silent VIP authorization, renewal, denial and navigation cleanup',{skip:process.env.RUN_BROWSER_TESTS!=='1'||!existsSync(chrome),timeout:90000},async t=>{
  const active=new Set(),events=[],userId=randomUUID(),liked=new Set(),saved=new Set();let delayNext=false,shortGrant=true,entitled=true,signedIn=true,accountFailure=false,denial=null,renewalDenial=null,accountRequests=0,renewals=0,mediaRequests=0,holdLibrary=false,heldLibrary=null,failLibrary=false;
  t.after(()=>heldLibrary?.());
  const membership={id:randomUUID(),status:'ACTIVE',expiresAt:new Date(Date.now()+3600000).toISOString()};
  const videos=Array.from({length:3},(_,n)=>({id:randomUUID(),title:`Navigation fixture ${n}`,filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:1024,durationSeconds:120,uploadedAt:new Date().toISOString(),accessType:'VIP'}));
+ const coverPath=`/api/videos/${videos[0].id}/thumbnail`;
+ videos[0].thumbnailUrl=`${coverPath}?v=${'a'.repeat(64)}`;
+ let coverRequests=0;
  const assets=path.resolve('apps/web/dist');
  const server=http.createServer(async(req,res)=>{
   try{
@@ -35,7 +40,11 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
      failLibrary=true;return send({videoId:reaction[1],selected});
     }
     if(url.pathname==='/api/videos')return send({items:videos,total:videos.length});
-    if(url.pathname.endsWith('/trending'))return send({available:true,period:'day',items:[]});
+    if(url.pathname.endsWith('/trending'))return send({available:true,period:'day',items:[videos[0]]});
+    if(url.pathname===coverPath&&req.url===videos[0].thumbnailUrl){
+     if(++coverRequests===1){res.statusCode=202;res.setHeader('Retry-After','3');return send({status:'pending'});}
+     res.setHeader('Content-Type','image/jpeg');res.setHeader('Cache-Control','private, max-age=300');return res.end(cover);
+    }
     if(url.pathname==='/api/playback/authorize'){
      const bytes=[];for await(const chunk of req)bytes.push(chunk);const body=JSON.parse(Buffer.concat(bytes));
      events.push({type:'authorize',video:body.videoId,requestId:body.requestId,priorActive:active.size});
@@ -52,7 +61,8 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
     if(termination){active.delete(termination[1]);events.push({type:'terminate',id:termination[1]});return send({terminated:true});}
     if(url.pathname.endsWith('/heartbeat'))return send({counted:false});
     if(url.pathname.endsWith('/stream'))mediaRequests++;
-    if(url.pathname.endsWith('/stream')||url.pathname.endsWith('/thumbnail')){res.statusCode=503;return send({message:'No media in this navigation fixture.'});}
+    if(url.pathname.endsWith('/stream')){res.statusCode=503;return send({message:'No media in this navigation fixture.'});}
+    if(url.pathname.endsWith('/thumbnail')){res.statusCode=404;return send({message:'No cover for this fixture.'});}
     if(url.pathname.endsWith('/comments'))return send({available:true,items:[],total:0,nextOffset:null});
     if(url.pathname.endsWith('/progress'))return send({progress:null});
     return send({items:[]});
@@ -77,6 +87,9 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  const click=async selector=>{await wait(()=>evaluate(`!!document.querySelector(${JSON.stringify(selector)})`));return evaluate(`(()=>{const link=document.querySelector(${JSON.stringify(selector)});if(!link)return false;link.click();return true;})()`);};
  await cdp('Page.enable');await cdp('Page.navigate',{url:origin+'/'});
  await wait(()=>evaluate(`!!document.querySelector('a[href="/video/${videos[0].id}"]')`));
+ const coverVisible=()=>evaluate('document.querySelector(".trending-section .video-thumbnail img")?.naturalWidth===16');
+ await wait(coverVisible);
+ assert.equal(coverRequests,2,'cards share the pending poll and receive a JPEG');
  assert.equal(await evaluate('window.isSecureContext'),false);
  assert.equal(await evaluate('typeof crypto.randomUUID'),'undefined');
  async function pickSort(name){
@@ -111,6 +124,10 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
   await wait(()=>evaluate('!!document.querySelector("a.back-link")'));
   if(index===1)await evaluate('history.back();true');else assert.equal(await click('a.back-link'),true);
   await wait(()=>active.size===0);await wait(async()=>await activeSort()===sort);
+  if(index===0){
+   await wait(coverVisible);
+   assert.equal(coverRequests,2,'returning from playback uses the browser-cached JPEG');
+  }
  }
  delayNext=true;assert.equal(await click(`a[href="/video/${videos[0].id}"]`),true);await wait(()=>active.size===1);
  await wait(()=>evaluate('!!document.querySelector("a.back-link")'));assert.equal(await click('a.back-link'),true);
