@@ -19,7 +19,7 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  const videos=Array.from({length:3},(_,n)=>({id:randomUUID(),title:`Navigation fixture ${n}`,filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:1024,durationSeconds:120,uploadedAt:new Date().toISOString(),accessType:'VIP'}));
  const coverPath=`/api/videos/${videos[0].id}/thumbnail`;
  videos[0].thumbnailUrl=`${coverPath}?v=${'a'.repeat(64)}`;
- let coverRequests=0;
+ let coverRequests=0,scrollFixture=false;
  let supportContacts=[];
  const requestReference='HH-1234567890ABCDEF',supportMessage=`Help with ${requestReference}`;
  const assets=path.resolve('apps/web/dist');
@@ -42,8 +42,15 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
      if(selected)collection.add(reaction[1]);else collection.delete(reaction[1]);
      failLibrary=true;return send({videoId:reaction[1],selected});
     }
-    if(url.pathname==='/api/videos')return send({items:videos,total:videos.length});
-    if(url.pathname.endsWith('/trending'))return send({available:true,period:'day',items:[videos[0]]});
+    if(url.pathname==='/api/videos'){
+     if(!scrollFixture)return send({items:videos,total:videos.length});
+     const offset=Number(url.searchParams.get('cursor')||0),limit=Number(url.searchParams.get('limit')||24);
+     return send({items:videos.slice(offset,offset+limit),total:videos.length,nextCursor:offset+limit<videos.length?String(offset+limit):null});
+    }
+    if(url.pathname.endsWith('/trending'))return send({available:true,period:'day',items:scrollFixture?videos.slice(0,8):[videos[0]]});
+    if(scrollFixture&&url.pathname.startsWith('/api/videos/')&&!/\/(thumbnail|comments)$/.test(url.pathname)){
+     return send(videos.find(video=>url.pathname===`/api/videos/${video.id}`)||{});
+    }
     if(url.pathname===coverPath&&req.url===videos[0].thumbnailUrl){
      if(++coverRequests===1){res.statusCode=202;res.setHeader('Retry-After','3');return send({status:'pending'});}
      res.setHeader('Content-Type','image/jpeg');res.setHeader('Cache-Control','private, max-age=300');return res.end(cover);
@@ -81,7 +88,7 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  const hostname='hh-playback.test',origin=`http://${hostname}:${server.address().port}`;
  const child=spawn(chrome,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--no-proxy-server',`--host-resolver-rules=MAP ${hostname} 127.0.0.1`,'--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
  t.after(async()=>{child.kill();await new Promise(resolve=>setTimeout(resolve,500));assert.ok(path.resolve(profile).startsWith(path.resolve(tmpdir())+path.sep));await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
- const wait=async check=>{for(let n=0;n<150;n++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}assert.fail('Browser navigation condition timed out');};
+ const wait=async(check,message='Browser navigation condition timed out')=>{for(let n=0;n<150;n++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}assert.fail(message);};
  let debugPort;await wait(async()=>{try{debugPort=Number((await readFile(path.join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);return debugPort>0;}catch{return false;}});
  const pages=await(await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json(),socket=new WebSocket(pages.find(page=>page.type==='page').webSocketDebuggerUrl);await once(socket,'open');t.after(()=>socket.close());let next=0;const pending=new Map();
  socket.addEventListener('message',event=>{const data=JSON.parse(event.data);if(data.id){const task=pending.get(data.id);pending.delete(data.id);data.error?task.reject(Error(data.error.message)):task.resolve(data.result);}});
@@ -231,4 +238,39 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  await evaluate('dispatchEvent(new Event("focus"))');
  await wait(()=>evaluate('document.body.innerText.includes("Telegram support is currently unavailable.")'));
  assert.deepEqual(await supportLinks(),[]);
+
+ // A mobile viewer can open a card well below the first catalogue page.
+ scrollFixture=true;entitled=true;
+ videos.push(...Array.from({length:28},(_,n)=>({...videos[1],id:randomUUID(),title:`Scroll fixture ${n}`})));
+ await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+ await cdp('Page.navigate',{url:origin+'/browse?sort=longest'});
+ await wait(()=>evaluate('!!document.querySelector(".page-browse .video-thumbnail:not(.vip-locked)")'),'signed-in mobile catalogue loads');
+ await click('.catalogue-more button');
+ const target=`[data-video-card="${videos[27].id}"]`;
+ await wait(()=>evaluate(`!!document.querySelector('${target}')`),'Load more displays the card on page two');
+ const cardTop=()=>evaluate(`document.querySelector('${target}')?.getBoundingClientRect().top??null`);
+ const originalTop=await evaluate(`document.querySelector('${target}').scrollIntoView({block:'center'});document.querySelector('${target}').getBoundingClientRect().top`);
+ for(const back of [()=>click('a.back-link'),()=>evaluate('history.back();true')]){
+  await click(`${target} .art-link`);
+  await wait(()=>evaluate('!!document.querySelector(".player-frame")'));
+  assert.equal(await evaluate('window.scrollY'),0);
+  await back();
+  await wait(async()=>{const top=await cardTop();return top!==null&&Math.abs(top-originalTop)<3;},'Back restores the page-two card to its old viewport position');
+  assert.equal(await activeSort(),'Longest');
+  assert.ok(await evaluate('window.scrollY>1000'));
+ }
+
+ await cdp('Page.navigate',{url:origin+'/?period=week'});
+ const rail='.trending-section .rail';
+ const rankedCard=`${rail} [data-video-card="${videos[4].id}"]`;
+ await wait(()=>evaluate(`!!document.querySelector('${rankedCard}')`));
+ await evaluate(`document.querySelector('${rankedCard}').scrollIntoView({block:'center',inline:'start'});true`);
+ const railOffset=()=>evaluate(`document.querySelector('${rail}')?.scrollLeft??0`);
+ await wait(async()=>await railOffset()>500);
+ const originalLeft=await railOffset();
+ await click(`${rankedCard} .play-overlay`);
+ await wait(()=>evaluate('!!document.querySelector(".player-frame")'));
+ await click('a.back-link');
+ await wait(async()=>Math.abs(await railOffset()-originalLeft)<3,'Back restores the Trending rail position');
+ assert.equal(await evaluate('location.search'),'?period=week');
 });

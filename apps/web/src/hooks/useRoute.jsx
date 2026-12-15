@@ -9,4 +9,13 @@ export function replaceSearchParam(name,value){
  const query=params.toString();history.replaceState(history.state,'',location.pathname+(query?'?'+query:'')+location.hash);
  dispatchEvent(new PopStateEvent('popstate'));
 }
-export function Link({to,children,...props}){return <a href={to} {...props} onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigate(to);}}}>{children}</a>;}
+export function Link({to,back=false,onClick,children,...props}){
+ return <a href={to} {...props} onClick={event=>{
+  if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  onClick?.(event);
+  if(event.defaultPrevented)return;
+  event.preventDefault();
+  if(back)history.back();
+  else navigate(to);
+ }}>{children}</a>;
+}
