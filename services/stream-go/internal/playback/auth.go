@@ -48,9 +48,10 @@ type Verifier struct {
 	ClockTolerance                           time.Duration
 }
 type lease struct {
-	Key     string `json:"key"`
-	VideoID string `json:"videoId"`
-	Until   int64  `json:"leaseUntil"`
+	Key              string `json:"key"`
+	VideoID          string `json:"videoId"`
+	Until            int64  `json:"leaseUntil"`
+	RecoveringSource bool   `json:"recoveringSource,omitempty"`
 }
 
 func New(publicPEM []byte, issuer, audience, checkURL, serviceToken string, interval time.Duration) (*Verifier, error) {
@@ -140,6 +141,12 @@ func (v *Verifier) openingLease(parent context.Context, value, videoID, reservat
 }
 
 type probeKey struct{}
+type recoveryKey struct{}
+
+// NeedsSourceRecovery comes only from Node's authenticated opening lease.
+func NeedsSourceRecovery(ctx context.Context) bool {
+	return ctx.Value(recoveryKey{}) == true
+}
 
 // IsProbe identifies a verified thumbnail or duration worker.
 func IsProbe(ctx context.Context) bool {
@@ -171,6 +178,8 @@ func (v *Verifier) Open(parent context.Context, w http.ResponseWriter, value, vi
 	if claims.Purpose == "probe" {
 		parent = context.WithValue(parent, probeKey{}, true)
 		initial.Until = min(initial.Until, claims.ExpiresAt.UnixMilli())
+	} else if initial.RecoveringSource {
+		parent = context.WithValue(parent, recoveryKey{}, true)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var finished atomic.Bool

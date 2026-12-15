@@ -25,7 +25,16 @@ export function VideoPage({video:catalogueVideo,saved,onSave,loading,sourceUrl})
   const returnPath=['/','/browse','/saved','/me/liked','/me/watched'].includes(returnPage)?from:'/';
   const returnLabel=returnPath.startsWith('/?')||returnPath==='/'?'Back to Home':returnPage==='/browse'?'Back to Search':'Back to videos';
   const backLink=<Link className="back-link" to={returnPath} back={returnPath===from}><Icon name="left" size={18}/>{returnLabel}</Link>;
-  useEffect(()=>{if(catalogueVideo){setDetailLoading(false);return;}if(loading)return;const abort=new AbortController();setDetailLoading(true);api(`/videos/${encodeURIComponent(requestedId)}`,{signal:abort.signal}).then(setDetail).catch(()=>{}).finally(()=>{if(!abort.signal.aborted)setDetailLoading(false);});return()=>abort.abort();},[catalogueVideo?.id,loading,requestedId]);
+  useEffect(()=>{
+    if(catalogueVideo){setDetailLoading(false);return;}
+    // Direct links can load the requested title alongside the catalogue.
+    const abort=new AbortController();
+    setDetailLoading(true);
+    api(`/videos/${encodeURIComponent(requestedId)}`,{signal:abort.signal})
+      .then(data=>{if(!abort.signal.aborted&&data.id===requestedId)setDetail(data);})
+      .catch(()=>{}).finally(()=>{if(!abort.signal.aborted)setDetailLoading(false);});
+    return()=>abort.abort();
+  },[catalogueVideo?.id,requestedId]);
   const player=useRef(null),lastSave=useRef(0),[error,setError]=useState(''),[waiting,setWaiting]=useState(false),[ready,setReady]=useState(false),[resume,setResume]=useState(()=>video?readLocal(progressKey(video.id),null):null),[localError,setLocalError]=useState(false);
   const fullscreen=usePlayerFullscreen();
   const finalReports=useRef(null),[viewCount,setViewCount]=useState(null);
@@ -61,7 +70,7 @@ export function VideoPage({video:catalogueVideo,saved,onSave,loading,sourceUrl})
   },[video?.id,revision,authorization.id,sourceUrl]);
   useEffect(()=>{const el=player.current;if(!el||!video)return;const persist=()=>{if(Number.isFinite(el.duration)&&el.currentTime>0){const ok=writeLocal(progressKey(video.id),{videoId:video.id,position:el.currentTime,completed:el.ended||el.currentTime/el.duration>.95,lastWatched:new Date().toISOString()});if(!ok)setLocalError(true);}};const update=()=>{if(Date.now()-lastSave.current>30000){persist();lastSave.current=Date.now();}};el.addEventListener('timeupdate',update);el.addEventListener('pause',persist);el.addEventListener('ended',persist);addEventListener('pagehide',persist);return()=>{persist();el.removeEventListener('timeupdate',update);el.removeEventListener('pause',persist);el.removeEventListener('ended',persist);removeEventListener('pagehide',persist);};},[video?.id,revision,account.user?.id,authorization.id]);
   async function retryWithoutCache(){await cacheMessage({enabled:false});transport.retry();}
-  if(loading||(!video&&detailLoading))return <div className="page-content"><p role="status">Loading video…</p></div>;
+  if(!video&&(loading||detailLoading))return <div className="page-content"><p role="status">Loading video…</p></div>;
   if(!video)return <div className="watch-page">{backLink}<Empty title="Video not found">Return to Search to find an available video.</Empty></div>;
   // A known non-member is denied immediately. The player frame is visible to
   // members while authorization loads, but contains no media element or URL.

@@ -141,7 +141,13 @@ export function createPlayback({db,config,production,actor,viewer,settings,now,l
     async introspect(value,active=false,reservationId){
       const claims=await grants.verify(value,{active});let result;
       if(claims.purpose==='probe'){if(active)throw new HttpError(403,'Worker grants cannot be renewed.');const video=await db.video.findUnique({where:{publicId:claims.vid}});if(!video?.available)throw new HttpError(404,'Media unavailable.');if(video.sourceRetryAt&&video.sourceRetryAt>now())throw new HttpError(503,'Media source is temporarily unavailable.');result={key:video.id,videoId:video.publicId,leaseUntil:claims.exp*1000};}
-      else{const current=await state(claims);result={key:current.play.video.id,videoId:claims.vid,leaseUntil:current.leaseUntil};}
+      else{
+        const current=await state(claims);
+        result={key:current.play.video.id,videoId:claims.vid,leaseUntil:current.leaseUntil};
+        // Policy already rejected active cooldowns. Only a previously failed
+        // source needs a success report from Go after the first bytes arrive.
+        if(!active&&current.play.video.sourceRetryAt)result.recoveringSource=true;
+      }
       if(!reservationId)throw new HttpError(400,'Upstream reservation is required.');
       await capacity.upstream(claims,reservationId,result.leaseUntil,active);return result;
     },

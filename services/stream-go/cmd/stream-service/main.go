@@ -230,7 +230,11 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		OnSourceError: func(err error) { reportError(err, true) },
 	}
 	if viewerGET {
-		options.OnSourceReady = func() { s.authorization.Source(key, "AVAILABLE") }
+		options.ChunkSize = 128 * 1024
+		options.ParallelReads = s.fileConnections > 1
+		if playback.NeedsSourceRecovery(ctx) {
+			options.OnSourceReady = func() { s.authorization.Source(key, "AVAILABLE") }
+		}
 	}
 	handler, err := streaming.NewHandler(backend.RequestProvider(), options)
 	if err != nil {

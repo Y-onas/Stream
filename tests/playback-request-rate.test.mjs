@@ -6,6 +6,7 @@ import {generateKeyPairSync,randomUUID} from 'node:crypto';
 import {createApplication} from '../services/api/src/application.mjs';
 import {createAPI} from '../services/api/src/server.mjs';
 import {hash} from '../services/api/src/domain.mjs';
+import {reportSource} from '../services/api/src/source-status.mjs';
 
 test('invalid traffic cannot exhaust legitimate playback; rotating IPs cannot evade a session limit',async t=>{
  const pair=generateKeyPairSync('rsa',{modulusLength:2048}),at=new Date(),expiresAt=new Date(+at+300000);
@@ -39,4 +40,21 @@ test('invalid traffic cannot exhaust legitimate playback; rotating IPs cannot ev
  for(let n=1;n<180;n++)assert.equal(await request(first,{authorized:true,ip:n%2?'203.0.113.2':'198.51.100.7'}),206);
  assert.equal(await request(first,{authorized:true,ip:'203.0.113.3'}),429);assert.equal(forwarded,180);
  assert.equal(await request(second,{authorized:true}),206);assert.equal(forwarded,181);
+ // Stub only the reservation write. Claims and source policy are still checked.
+ app.playback.capacity.upstream=async()=>({});
+ const inspect=active=>app.playback.introspect(tokens.get(first),active,randomUUID());
+ assert.equal((await inspect(false)).recoveringSource,undefined);
+ sourceRetryAt=new Date(Date.now()+30000);
+ await assert.rejects(inspect(false),{status:503,code:'SOURCE_TEMPORARY'});
+ sourceRetryAt=new Date(Date.now()-1000);
+ assert.equal((await inspect(false)).recoveringSource,true);
+ assert.equal((await inspect(true)).recoveringSource,undefined);
+});
+
+test('source recovery only clears an expired cooldown on a still-available video',async()=>{
+ const at=new Date(),videoId=randomUUID();
+ let update;
+ await reportSource({video:{updateMany:async data=>{update=data;}}},{videoId,status:'AVAILABLE'},at);
+ assert.deepEqual(update.where,{publicId:videoId,available:true,sourceStatus:'TEMPORARY_UNAVAILABLE',sourceRetryAt:{lte:at}});
+ assert.deepEqual(update.data,{sourceStatus:'AVAILABLE',sourceRetryAt:null,sourceFailures:0});
 });

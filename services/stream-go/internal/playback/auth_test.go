@@ -37,7 +37,7 @@ func TestSeekWaitsForPreviousReservationAndRechecksAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer done()
-	if ctx.Err() != nil || requests.Load() < 2 {
+	if ctx.Err() != nil || requests.Load() < 2 || NeedsSourceRecovery(ctx) {
 		t.Fatal("seek did not wait for release")
 	}
 }
@@ -217,7 +217,7 @@ func signed(t *testing.T, key *rsa.PrivateKey, change func(*Claims)) string {
 }
 func TestOnlySignedWorkerRequestsAreProbes(t *testing.T) {
 	v, key := testVerifier(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(lease{Key: "channel-42-3", VideoID: testVideo, Until: time.Now().Add(time.Minute).UnixMilli()})
+		json.NewEncoder(w).Encode(lease{Key: "channel-42-3", VideoID: testVideo, Until: time.Now().Add(time.Minute).UnixMilli(), RecoveringSource: true})
 	})
 	for _, worker := range []bool{false, true} {
 		value := signed(t, key, func(c *Claims) {
@@ -231,6 +231,9 @@ func TestOnlySignedWorkerRequestsAreProbes(t *testing.T) {
 		}
 		if IsProbe(ctx) != worker {
 			t.Errorf("incorrect probe classification for worker=%v", worker)
+		}
+		if NeedsSourceRecovery(ctx) != !worker {
+			t.Errorf("incorrect source recovery for worker=%v", worker)
 		}
 		stop()
 	}

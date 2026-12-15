@@ -21,8 +21,9 @@ type HTTPOptions struct {
 	Host            string
 	ChunkSize       int
 	// SteadyChunkSize is optional. Large sequential ranges grow to this size
-	// after the small first part, without adding parallel reads or a media cache.
+	// after the small first part.
 	SteadyChunkSize   int
+	ParallelReads     bool
 	Concurrency       int
 	RequestTimeout    time.Duration
 	WriteTimeout      time.Duration
@@ -144,25 +145,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if value != "" {
 		status = http.StatusPartialContent
 	}
-	// Fetch one bounded part before committing success headers so upstream failures
-	// become HTTP errors. HEAD never retrieves any file bytes.
+	// Wait only for the first part before committing success headers so an
+	// opening failure remains an HTTP error. HEAD never retrieves any bytes.
 	var part []byte
+	var parts *rangeParts
 	if r.Method == http.MethodGet {
 		if reader == nil {
 			upstreamError(w, ErrUnavailable)
 			return
 		}
-		part, err = ReadChunk(ctx, reader, file.Size, selected.Start, selected.End, partSizeForLength(h.opts.ChunkSize, selected.Length()))
+		parts = newRangeParts(ctx, reader, file.Size, selected, h.opts)
+		part, err = parts.next(selected.Start)
 		if err != nil {
-			if ctx.Err() == nil && h.opts.OnSourceError != nil {
+			report := ctx.Err() == nil && h.opts.OnSourceError != nil
+			cancel()
+			if report {
 				h.opts.OnSourceError(err)
 			}
 			upstreamError(w, err)
 			return
 		}
-	}
-	if h.opts.OnSourceReady != nil {
-		h.opts.OnSourceReady()
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(selected.Length(), 10))
@@ -223,9 +225,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		position += int64(n)
 		sent += int64(n)
-		if position > selected.End {
-			return
-		}
+		// Flush even short ranges before reporting recovery or releasing the lease.
 		if err := controller.Flush(); err != nil {
 			h.abort("client disconnected")
 			return
@@ -234,30 +234,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.abort("write deadline failed")
 			return
 		}
+		if sent == int64(n) && h.opts.OnSourceReady != nil {
+			h.opts.OnSourceReady()
+		}
+		if position > selected.End {
+			return
+		}
 		part = part[n:]
 		if len(part) > 0 {
 			continue
 		}
 		part = nil
-		// Use the largest aligned part up to the steady size. Stepping up at
-		// aligned positions avoids downloading the startup bytes a second time.
-		chunkSize := h.opts.ChunkSize
-		if steady := h.opts.SteadyChunkSize; steady > chunkSize && selected.End-position+1 >= int64(steady) {
-			chunkSize = steady
-			for chunkSize > h.opts.ChunkSize && position%int64(chunkSize) != 0 {
-				chunkSize /= 2
-			}
-		}
-		part, err = ReadChunk(ctx, reader, file.Size, position, selected.End, partSizeForLength(chunkSize, selected.End-position+1))
+		part, err = parts.next(position)
 		if err != nil {
-			if ctx.Err() == nil && h.opts.OnSourceError != nil {
-				h.opts.OnSourceError(err)
-			}
 			if ctx.Err() != nil {
 				h.abort("client canceled or request timed out")
-			} else {
-				h.abort(SafeError(err))
+				return
 			}
+			cancel()
+			if h.opts.OnSourceError != nil {
+				h.opts.OnSourceError(err)
+			}
+			h.abort(SafeError(err))
 			return
 		}
 	}

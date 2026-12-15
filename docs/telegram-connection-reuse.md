@@ -15,9 +15,15 @@ leave the lookup immediately, and the last departing reader cancels unfinished
 work. Video bytes only pass through bounded response buffers. This creates no
 disk or browser cache, and the VPS still sends each viewer their own stream.
 
-Small Range probes request smaller Telegram parts. Long streams start with a
-256 KiB part, grow at aligned offsets up to 1 MiB, and avoid reading the startup
-bytes again when increasing part size. Existing VIP membership,
+Viewer ranges of at least 1 MiB start with two 128 KiB requests in parallel
+when the pool allows multiple connections. Go sends the first part as soon
+as it arrives and grows to aligned 1 MiB reads. It holds at most two parts
+per range, including the one being written, plus transport and runtime overhead.
+Each reader handles its own DC migrations and file reference updates.
+A seek or disconnect cancels outstanding work for that range. Up to one
+additional part may already be in flight when the viewer leaves.
+Smaller ranges, worker probes and single-connection pools use sequential reads.
+HEAD requests fetch no media bytes. Existing VIP membership,
 renewal/revocation, per-account session enforcement, leases, progress, Range
 requests and analytics are unchanged. A request's backend close does not close
 the shared pool or stop other viewers.

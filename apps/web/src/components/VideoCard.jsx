@@ -1,12 +1,18 @@
+import {createContext,useContext} from 'react';
 import {Link} from '../hooks/useRoute';
 import {Icon} from './Icons';
 import {duration,formatOf,viewCountLabel} from '../utils/catalogue.mjs';
 import {WatchDownloadButton} from './WatchDownloadButton';
 import {VideoThumbnail} from './VideoThumbnail';
 import {rememberCataloguePosition} from '../services/catalogue-return.mjs';
+export const SelectVideo=createContext(null);
 export function VideoCard({video,landscape=false,grid=false,rank,saved,onSave}){
   const cls=landscape?'landscape':grid?'poster-card grid-card':'poster-card',views=viewCountLabel(video.viewCount);
-  const watchLink={to:`/video/${video.id}`,onClick:rememberCataloguePosition};
+  const selectVideo=useContext(SelectVideo);
+  const watchLink={to:`/video/${video.id}`,onClick:event=>{
+    rememberCataloguePosition(event);
+    selectVideo?.(video);
+  }};
   return <article className={`video-card ${cls}`} data-video-card={video.id} role={grid?'listitem':undefined}>
     <div className="card-image">
       {video.accessType==='FREE'&&<span className="free-label">FREE</span>}

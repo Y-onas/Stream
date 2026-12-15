@@ -19,7 +19,7 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  const videos=Array.from({length:3},(_,n)=>({id:randomUUID(),title:`Navigation fixture ${n}`,filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:1024,durationSeconds:120,uploadedAt:new Date().toISOString(),accessType:'VIP'}));
  const coverPath=`/api/videos/${videos[0].id}/thumbnail`;
  videos[0].thumbnailUrl=`${coverPath}?v=${'a'.repeat(64)}`;
- let coverRequests=0,scrollFixture=false,sourceWait;
+ let coverRequests=0,scrollFixture=false,sourceWait,detailRequests=0;
  let supportContacts=[];
  const requestReference='HH-1234567890ABCDEF',supportMessage=`Help with ${requestReference}`;
  const assets=path.resolve('apps/web/dist');
@@ -49,6 +49,7 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
     }
     if(url.pathname.endsWith('/trending'))return send({available:true,period:'day',items:scrollFixture?videos.slice(0,8):[videos[0]]});
     if(scrollFixture&&url.pathname.startsWith('/api/videos/')&&!/\/(thumbnail|comments)$/.test(url.pathname)){
+     detailRequests++;
      return send(videos.find(video=>url.pathname===`/api/videos/${video.id}`)||{});
     }
     if(url.pathname===coverPath&&req.url===videos[0].thumbnailUrl){
@@ -260,8 +261,10 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  const cardTop=()=>evaluate(`document.querySelector('${target}')?.getBoundingClientRect().top??null`);
  const originalTop=await evaluate(`document.querySelector('${target}').scrollIntoView({block:'center'});document.querySelector('${target}').getBoundingClientRect().top`);
  for(const back of [()=>click('a.back-link'),()=>evaluate('history.back();true')]){
+  const beforeDetails=detailRequests;
   await click(`${target} .art-link`);
-  await wait(()=>evaluate('!!document.querySelector(".player-frame")'));
+  await wait(()=>evaluate('!!document.querySelector(".player-frame video")'));
+  assert.equal(detailRequests,beforeDetails,'a page-two card starts authorized playback without fetching duplicate details');
   assert.equal(await evaluate('window.scrollY'),0);
   await back();
   await wait(async()=>{const top=await cardTop();return top!==null&&Math.abs(top-originalTop)<3;},'Back restores the page-two card to its old viewport position');
