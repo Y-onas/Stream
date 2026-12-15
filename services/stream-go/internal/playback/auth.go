@@ -139,6 +139,13 @@ func (v *Verifier) openingLease(parent context.Context, value, videoID, reservat
 	}
 }
 
+type probeKey struct{}
+
+// IsProbe identifies a verified thumbnail or duration worker.
+func IsProbe(ctx context.Context) bool {
+	return ctx.Value(probeKey{}) == true
+}
+
 // Open validates every new HTTP request, then monitors the active connection.
 // Expired grants cannot start requests. An existing connection may outlive its
 // initial JWT only while Node confirms a renewed lease for that same session.
@@ -161,8 +168,9 @@ func (v *Verifier) Open(parent context.Context, w http.ResponseWriter, value, vi
 		v.release(reservationID)
 		return nil, nil, "", err
 	}
-	if claims.Purpose == "probe" && initial.Until > claims.ExpiresAt.UnixMilli() {
-		initial.Until = claims.ExpiresAt.UnixMilli()
+	if claims.Purpose == "probe" {
+		parent = context.WithValue(parent, probeKey{}, true)
+		initial.Until = min(initial.Until, claims.ExpiresAt.UnixMilli())
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var finished atomic.Bool

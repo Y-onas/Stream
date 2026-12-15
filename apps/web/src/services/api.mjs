@@ -4,7 +4,14 @@ export async function api(path,options={}) {
   const response=await fetch(`/api${path}`,{credentials:'same-origin',...request,...(json!==undefined?{body:JSON.stringify(json)}:{}),headers:{'Accept':'application/json',...(json!==undefined?{'Content-Type':'application/json'}:{}),...(csrfToken?{'X-CSRF-Token':csrfToken}:{}),...options.headers}});
   const data=(await response.json().catch(()=>null))??{};
   if(Object.hasOwn(data,'csrfToken'))csrfToken=data.csrfToken;
-  if(!response.ok && response.status!==501)throw Object.assign(new Error(data.message || 'Something went wrong. Please try again.'),{status:response.status,code:data.code});
+  if(!response.ok && response.status!==501){
+    const error=new Error(data.message || 'Something went wrong. Please try again.');
+    error.status=response.status;
+    error.code=data.code;
+    const retryAfter=Number(response.headers.get('Retry-After'));
+    if(Number.isSafeInteger(retryAfter)&&retryAfter>0)error.retryAfter=retryAfter;
+    throw error;
+  }
   return data;
 }
 // Retained for legacy diagnostics; runtime playback uses the authorization response.

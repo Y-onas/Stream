@@ -3,6 +3,51 @@ import assert from 'node:assert/strict';
 import {createPlaybackLifecycle} from '../apps/web/src/services/playback-lifecycle.mjs';
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 
+test('leaving a source cooldown releases navigation without another request',{timeout:2000},async()=>{
+ const waiting=deferred();
+ let attempts=0;
+ const first=createPlaybackLifecycle({
+  authorize:async()=>{
+   attempts++;
+   throw Object.assign(Error('Temporary'),{status:503,code:'SOURCE_TEMPORARY',retryAfter:900});
+  },
+  onSourceWait:waiting.resolve,
+  terminate:()=>assert.fail('No session was created')
+ });
+ assert.equal(await waiting.promise,900);
+ const closing=first.close();
+ const next=createPlaybackLifecycle({authorize:async()=>({id:'next'}),terminate:async()=>{}});
+ assert.equal((await next.ready).id,'next');
+ assert.equal(await closing,true);
+ assert.equal(await first.ready,null);
+ assert.equal(attempts,1);
+ await next.close();
+});
+
+test('startup only waits for an explicit source cooldown and retries once',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ for(const error of [
+  {status:403,code:'MEMBERSHIP_REQUIRED',retryAfter:1},
+  {status:503,code:'MAINTENANCE',retryAfter:1},
+  {status:503,code:'SOURCE_TEMPORARY',retryAfter:901},
+  {status:503,code:'SOURCE_TEMPORARY'}
+ ]){
+  const page=createPlaybackLifecycle({authorize:async()=>{throw error;}});
+  await assert.rejects(page.ready,e=>e===error);
+  await page.close();
+ }
+ const waiting=deferred(),temporary={status:503,code:'SOURCE_TEMPORARY',retryAfter:30};
+ let attempts=0;
+ const page=createPlaybackLifecycle({authorize:async()=>{attempts++;throw temporary;},onSourceWait:waiting.resolve});
+ assert.equal(await waiting.promise,30);
+ t.mock.timers.tick(29999);
+ assert.equal(attempts,1);
+ t.mock.timers.tick(1);
+ await assert.rejects(page.ready,e=>e===temporary);
+ assert.equal(attempts,2);
+ await page.close();
+});
+
 test('leaving a video terminates its session exactly once',async()=>{
  const calls=[],page=createPlaybackLifecycle({authorize:async()=>({id:'first'}),terminate:async session=>calls.push(session.id)});
  await page.ready;const closing=page.close();assert.deepEqual(calls,['first'],'pagehide must initiate keepalive immediately');assert.equal(await closing,true);await page.close();assert.deepEqual(calls,['first']);

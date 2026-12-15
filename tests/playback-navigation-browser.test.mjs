@@ -19,7 +19,7 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  const videos=Array.from({length:3},(_,n)=>({id:randomUUID(),title:`Navigation fixture ${n}`,filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:1024,durationSeconds:120,uploadedAt:new Date().toISOString(),accessType:'VIP'}));
  const coverPath=`/api/videos/${videos[0].id}/thumbnail`;
  videos[0].thumbnailUrl=`${coverPath}?v=${'a'.repeat(64)}`;
- let coverRequests=0,scrollFixture=false;
+ let coverRequests=0,scrollFixture=false,sourceWait;
  let supportContacts=[];
  const requestReference='HH-1234567890ABCDEF',supportMessage=`Help with ${requestReference}`;
  const assets=path.resolve('apps/web/dist');
@@ -57,6 +57,15 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
     }
     if(url.pathname==='/api/playback/authorize'){
      const bytes=[];for await(const chunk of req)bytes.push(chunk);const body=JSON.parse(Buffer.concat(bytes));
+     if(sourceWait&&body.videoId===sourceWait.videoId){
+      if(!sourceWait.started){
+       sourceWait.started=Date.now();sourceWait.requestId=body.requestId;
+       res.statusCode=503;res.setHeader('Retry-After','2');
+       return send({code:'SOURCE_TEMPORARY',message:'The video source is temporarily unavailable. Please try again shortly.'});
+      }
+      sourceWait.elapsed=Date.now()-sourceWait.started;
+      sourceWait.retryId=body.requestId;
+     }
      events.push({type:'authorize',video:body.videoId,requestId:body.requestId,priorActive:active.size});
      const needsVip=videos.find(video=>video.id===body.videoId)?.accessType==='VIP';
      if(denial||(needsVip&&(!entitled||!signedIn))){res.statusCode=denial?.status||403;return send(denial||{code:'MEMBERSHIP_REQUIRED',message:'An active VIP membership is required.'});}
@@ -273,4 +282,17 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  await click('a.back-link');
  await wait(async()=>Math.abs(await railOffset()-originalLeft)<3,'Back restores the Trending rail position');
  assert.equal(await evaluate('location.search'),'?period=week');
+
+ sourceWait={videoId:videos[4].id};
+ const beforeRetry=mediaRequests;
+ await click(`${rankedCard} .art-link`);
+ await wait(()=>evaluate('document.querySelector(".player-loading")?.textContent.includes("Reconnecting")'),'source wait is visible');
+ assert.equal(active.size,0);
+ assert.equal(mediaRequests,beforeRetry);
+ await wait(()=>evaluate('!!document.querySelector("video")'),'automatic authorization retry');
+ assert.ok(sourceWait.elapsed>=1900);
+ assert.equal(sourceWait.retryId,sourceWait.requestId);
+ assert.equal(active.size,1);
+ await click('a.back-link');
+ await wait(()=>active.size===0);
 });

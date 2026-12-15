@@ -38,8 +38,20 @@ func TestSourceCooldownDoesNotBlockSeekAfterOneFailedRead(t *testing.T) {
 		{streaming.ErrNotFound, true, "PERMANENT_UNAVAILABLE"},
 		{streaming.ErrUnsupported, false, "PERMANENT_UNAVAILABLE"},
 	} {
-		if got := sourceFailureStatus(tc.err, tc.duringRead); got != tc.want {
+		if got := sourceFailureStatus(tc.err, tc.duringRead, true); got != tc.want {
 			t.Errorf("error %v duringRead=%t: status %q, want %q", tc.err, tc.duringRead, got, tc.want)
+		}
+	}
+}
+
+func TestProbeFailureDoesNotDisablePlayback(t *testing.T) {
+	for err, want := range map[error]string{
+		streaming.ErrUnavailable: "",
+		streaming.ErrRateLimited: "TEMPORARY_UNAVAILABLE",
+		streaming.ErrNotFound:    "PERMANENT_UNAVAILABLE",
+	} {
+		if got := sourceFailureStatus(err, false, false); got != want {
+			t.Errorf("probe error %v: got %q, want %q", err, got, want)
 		}
 	}
 }

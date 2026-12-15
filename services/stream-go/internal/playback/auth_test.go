@@ -215,6 +215,27 @@ func signed(t *testing.T, key *rsa.PrivateKey, change func(*Claims)) string {
 	}
 	return value
 }
+func TestOnlySignedWorkerRequestsAreProbes(t *testing.T) {
+	v, key := testVerifier(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(lease{Key: "channel-42-3", VideoID: testVideo, Until: time.Now().Add(time.Minute).UnixMilli()})
+	})
+	for _, worker := range []bool{false, true} {
+		value := signed(t, key, func(c *Claims) {
+			if worker {
+				c.Purpose, c.Mode, c.Subject = "probe", "INTERNAL", "media-worker"
+			}
+		})
+		ctx, stop, _, err := v.Open(t.Context(), httptest.NewRecorder(), value, testVideo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if IsProbe(ctx) != worker {
+			t.Errorf("incorrect probe classification for worker=%v", worker)
+		}
+		stop()
+	}
+}
+
 func TestStrictGrantValidation(t *testing.T) {
 	v, key := testVerifier(t, func(http.ResponseWriter, *http.Request) { t.Error("signature rejection must not call Node") })
 	good := signed(t, key, nil)

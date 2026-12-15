@@ -27,7 +27,7 @@ export function usePlayback(video,player,enabled,finalReports){
  useEffect(()=>{
   if(blocked){setState({loading:true});return;}
   if(!enabled||!video||account.loading)return;
-  const abort=new AbortController();let closed=false,timer,session,expires=0,renewing=null;
+  const abort=new AbortController();let closed=false,timer,countdown,session,expires=0,renewing=null;
   const storageKey=`hh:playback:${account.user?.id||'guest'}:${video.id}`;
   let identity;try{identity=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}
   const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
@@ -48,13 +48,49 @@ export function usePlayback(video,player,enabled,finalReports){
   const schedule=()=>{clearTimeout(timer);timer=setTimeout(()=>void renew(),Math.max(1000,expires-Date.now()-Math.min(60000,Math.max(5000,(expires-Date.now())/3))));};
   function renew(){
    if(closed||!session)return Promise.resolve(false);if(renewing)return renewing;
-   renewing=(async()=>{try{const next=await api(`/playback/${session.id}/renew`,{method:'POST',json:{},signal:abort.signal});if(closed)return false;expires=Date.parse(next.expiresAt);schedule();return true;}catch(error){if(closed||error.name==='AbortError')return false;if((!error.status||error.status>=500)&&Date.now()+2000<expires){timer=setTimeout(()=>void renew(),2000);return false;}stop(error);return false;}})().finally(()=>{renewing=null;});
+   renewing=(async()=>{
+    try{
+     const next=await api(`/playback/${session.id}/renew`,{method:'POST',json:{},signal:abort.signal});
+     if(closed)return false;
+     expires=Date.parse(next.expiresAt);
+     schedule();
+     return true;
+    }catch(error){
+     if(closed||error.name==='AbortError')return false;
+     const remaining=expires-Date.now();
+     if(error.code==='SOURCE_TEMPORARY'&&error.retryAfter&&remaining>0){
+      // Keep already-authorized playback until its deadline. A cooldown
+      // cannot extend the current grant or trigger an early shutdown.
+      const delay=error.retryAfter*1000;
+      clearTimeout(timer);
+      timer=delay<remaining?setTimeout(()=>void renew(),delay):setTimeout(()=>stop(error),remaining);
+      return false;
+     }
+     if((!error.status||error.status>=500)&&remaining>2000){
+      clearTimeout(timer);
+      timer=setTimeout(()=>void renew(),2000);
+      return false;
+     }
+     stop(error);
+     return false;
+    }
+   })().finally(()=>{renewing=null;});
    return renewing;
   }
   renewRef.current=renew;
   const focus=()=>{if(session&&Date.now()>expires-60000)void renew();};
   const requestIdentity={...identity};
   const lifecycle=createPlaybackLifecycle({
+   onSourceWait:seconds=>{
+    clearInterval(countdown);
+    const until=Date.now()+seconds*1000;
+    const tick=()=>{
+     const remaining=Math.max(0,Math.ceil((until-Date.now())/1000));
+     if(!closed)setState({loading:true,retrySeconds:remaining});
+    };
+    tick();
+    if(seconds)countdown=setInterval(tick,1000);
+   },
    // Do not abort an in-flight authorization on navigation: its response is
    // needed to terminate a session the server may already have created.
    authorize:()=>api('/playback/authorize',{method:'POST',json:{videoId:video.id,position:0,...requestIdentity},signal:AbortSignal.timeout(15000)}),
@@ -66,7 +102,7 @@ export function usePlayback(video,player,enabled,finalReports){
   });
   void lifecycle.ready.then(data=>{if(closed||!data)return;session=data;identity.sessionId=data.id;saveIdentity();expires=Date.parse(data.expiresAt);setState({...data,loading:false});schedule();}).catch(error=>{if(!closed)stop(error);});
   const leave=()=>{
-   if(closed)return;closed=true;abort.abort();clearTimeout(timer);
+   if(closed)return;closed=true;abort.abort();clearTimeout(timer);clearInterval(countdown);
    try{const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(saved?.requestId===requestIdentity.requestId)sessionStorage.removeItem(storageKey);}catch{}
    void lifecycle.close();
   };
