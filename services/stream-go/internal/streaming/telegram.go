@@ -52,9 +52,26 @@ func NewTelegramBackendWithConnections(ctx context.Context, client *telegram.Cli
 	return backend, nil
 }
 
+// A single dropped history RPC must not put the entire title into cooldown.
+// Reserve time within the caller's existing deadline for one more lookup.
+func inspectMessage(ctx context.Context, history discovery.FetchPage, id int) (tg.MessageClass, error) {
+	first, cancel := context.WithTimeout(ctx, 8*time.Second)
+	message, err := discovery.Inspect(first, history, id)
+	cancel()
+	if err == nil || !retryable(err) {
+		return message, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(150 * time.Millisecond):
+		return discovery.Inspect(ctx, history, id)
+	}
+}
+
 func newTelegramBackend(ctx context.Context, client *telegram.Client, source discovery.Source, messageID int, pools *dcPools, ownsPools bool, partTimeout time.Duration) (*TelegramBackend, error) {
 	resolve := func(ctx context.Context) (*tg.Document, error) {
-		message, err := discovery.Inspect(ctx, discovery.History(client.API(), source), messageID)
+		message, err := inspectMessage(ctx, discovery.History(client.API(), source), messageID)
 		if errors.Is(err, discovery.ErrMessageMissing) {
 			return nil, ErrNotFound
 		}
@@ -247,17 +264,15 @@ func (r *telegramReader) Part(parent context.Context, offset int64, limit int) (
 }
 
 func retryable(err error) bool {
+	// Respect Telegram's explicit rate limits even inside a network wrapper.
+	if rpc, ok := tgerr.As(err); ok {
+		return rpc.Code >= 500 || rpc.Type == "UPLOAD_GETFILE_TIMEOUT"
+	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	var network net.Error
-	if errors.As(err, &network) {
-		return true
-	}
-	if rpc, ok := tgerr.As(err); ok {
-		return rpc.Code >= 500 || rpc.Type == "UPLOAD_GETFILE_TIMEOUT"
-	}
-	return false
+	return errors.As(err, &network)
 }
 
 func classifyTelegramError(err error) error {

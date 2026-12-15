@@ -18,12 +18,15 @@ test('real browser over HTTP recovers seeks and switches fullscreen orientation 
  const bytes=await readFile(clip),video={id:randomUUID(),title:'Seeking fixture',filename:'fixture.mp4',mimeType:'video/mp4',sizeBytes:bytes.length,durationSeconds:480,uploadedAt:new Date().toISOString(),accessType:'FREE'},id=randomUUID(),stream=`/api/playback/${id}/stream`,assets=path.resolve('apps/web/dist');
  let authorizations=0,getFailures=0,headFailures=0,rejected=0,mediaRequests=0,headRequests=0,openingStalled=false,openingClosed=false,stallSeek=false,stalled=0,stalledClosed=false;
  const heartbeats=[];
+ // HEAD can resolve the document even when the first Telegram part fails.
+ let startupFailures=0;
  const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://fixture.test'),send=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));};
   try{
    if(url.pathname===stream){
     const head=req.method==='HEAD';if(head)headRequests++;else mediaRequests++;
     if(!head&&!openingStalled){openingStalled=true;res.once('close',()=>{openingClosed=true;});return;}
+    if(!head&&startupFailures<2){startupFailures++;res.statusCode=502;return send({message:'Temporary part read failure'});}
     if(head?headFailures>0:getFailures>0){if(head)headFailures--;else{getFailures--;rejected++;}res.statusCode=503;res.setHeader('Retry-After','0');return send({code:'SESSION_UPSTREAM_LIMIT'});}
     const range=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range||''),start=range?Number(range[1]):0,end=range?.[2]?Math.min(bytes.length-1,Number(range[2])):bytes.length-1;
     if(!head&&stallSeek&&start>bytes.length/2){stallSeek=false;stalled++;res.once('close',()=>{stalledClosed=true;});return;}
@@ -59,7 +62,9 @@ test('real browser over HTTP recovers seeks and switches fullscreen orientation 
  const cdp=(method,params={})=>new Promise((resolve,reject)=>{const id=++next;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
  const evaluate=async (expression,userGesture=false)=>{const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture});assert.equal(result.exceptionDetails,undefined);return result.result.value;};
  await cdp('Page.enable');await cdp('Page.navigate',{url:`${origin}/video/${video.id}`});
- await wait(()=>evaluate('(()=>{const el=document.querySelector("video");return el&&!el.error&&!el.paused&&el.currentTime>0;})()'),'playback starts after the initial Range hangs');
+ await wait(()=>evaluate('(()=>{const el=document.querySelector("video");return !!document.querySelector(".player-error")||el&&!el.error&&!el.paused&&el.currentTime>0;})()'),'playback starts after the initial Range hangs');
+ assert.equal(await evaluate('document.querySelector(".player-error")?.innerText||""'),'');
+ assert.equal(startupFailures,2,'temporary GET failures recovered despite successful HEAD');
  assert.equal(openingClosed,true,'startup recovery cancels the stalled request');
  assert.equal(authorizations,1,'startup recovery reuses the original session');
  await wait(()=>evaluate('!!document.querySelector("video")&&document.querySelectorAll(".player-skip").length===2&&[...document.querySelectorAll(".player-skip")].every(button=>!button.disabled)'),'initial metadata');

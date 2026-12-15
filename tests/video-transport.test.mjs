@@ -128,7 +128,20 @@ test('denied authorization and missing media do not retry',async()=>{
 test('a renewed authorization resumes; genuine codec failures and persistent outages stay bounded',async()=>{
  const renewed=fixture(async()=>new Response(null,{status:401}),{revalidate:async()=>true});await renewed.transport.error();assert.equal(renewed.time.size(),1);renewed.transport.close();assert.equal(renewed.time.size(),0);
  const failed=fixture(async()=>new Response(null,{status:503}));for(let n=0;n<7;n++){failed.element.error={code:2};await failed.transport.error();failed.time.run();}assert.ok(failed.errors.at(-1).includes('could not recover'));assert.equal(failed.time.size(),0);failed.transport.close();
- const codec=fixture(async()=>new Response(null,{status:200}));codec.element.error={code:4};await codec.transport.error();codec.time.run();await codec.transport.error();assert.ok(codec.errors.at(-1).includes('codec'));assert.equal(codec.time.size(),0);codec.transport.close();
+ const codec=fixture(async()=>new Response(null,{status:200}));codec.element.error={code:3};await codec.transport.error();codec.time.run();await codec.transport.error();assert.match(codec.errors.at(-1),/decode/);assert.equal(codec.time.size(),0);codec.transport.close();
+});
+test('a successful HEAD cannot diagnose a codec when media GETs fail before metadata',async()=>{
+ const f=fixture(async(_,options)=>{assert.equal(options.method,'HEAD');return new Response(null,{status:200});});
+ for(let i=0;i<2;i++){
+  f.element.error={code:4};await f.transport.error();
+  assert.equal(f.errors.at(-1),'');f.time.run();
+  assert.equal(f.element.src,'/authorized');
+  assert.equal(f.element.plays,i+1,'reload must start even if metadata preload never emits canplay');
+ }
+ f.element.error=null;f.element.readyState=1;f.transport.metadata();
+ assert.equal(f.element.currentTime,45);
+ f.element.readyState=3;f.transport.playing();
+ assert.equal(f.time.size(),0);assert.equal(f.waiting.at(-1),false);f.transport.close();
 });
 test('navigation cancels a pending recovery and never resurrects the old player',async()=>{
  let complete;const f=fixture(()=>new Promise(resolve=>{complete=resolve;}));const pending=f.transport.error();f.transport.close();complete(new Response(null,{status:503}));await pending;assert.equal(f.time.size(),0);assert.equal(f.element.src,'');

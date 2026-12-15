@@ -11,11 +11,11 @@ test('invalid traffic cannot exhaust legitimate playback; rotating IPs cannot ev
  const pair=generateKeyPairSync('rsa',{modulusLength:2048}),at=new Date(),expiresAt=new Date(+at+300000);
  const config={timezone:'Africa/Nairobi',supportUsername:'',playbackPrivateKey:pair.privateKey.export({type:'pkcs8',format:'pem'}),playbackPublicKey:pair.publicKey.export({type:'spki',format:'pem'})};
  const viewerId=randomUUID(),videoId=randomUUID(),first=randomUUID(),second=randomUUID(),viewerToken='v'.repeat(64);
- let lookups=0,forwarded=0;
+ let lookups=0,forwarded=0,sourceRetryAt=null;
  // Exercise actual signed grants, cookie binding, the API limiter and HTTP
  // relay. Trusted DB rows are fixed fixtures; no remote DB/Telegram load.
  const db={appSchema:'public',platformSettings:{findUnique:async()=>({maintenanceMode:false})},async $disconnect(){},async $queryRaw(...args){
-  lookups++;const id=args.find(value=>value===first||value===second);return id?[{id,videoId:'private-fixture',viewerId,userId:null,accountSessionId:null,accessType:'FREE',state:'PLAYING',revokedAt:null,expiresAt,reservedUntil:expiresAt,authorizedUntil:expiresAt,video:{id:'private-fixture',publicId:videoId,accessType:'FREE',published:true,available:true,adminUnavailable:false},viewer:{id:viewerId,tokenHash:hash(viewerToken),expiresAt},account:null}]:[];
+  lookups++;const id=args.find(value=>value===first||value===second);return id?[{id,videoId:'private-fixture',viewerId,userId:null,accountSessionId:null,accessType:'FREE',state:'PLAYING',revokedAt:null,expiresAt,reservedUntil:expiresAt,authorizedUntil:expiresAt,video:{id:'private-fixture',publicId:videoId,accessType:'FREE',published:true,available:true,adminUnavailable:false,sourceRetryAt},viewer:{id:viewerId,tokenHash:hash(viewerToken),expiresAt},account:null}]:[];
  }};
  const app=createApplication({db,config}),handler=createAPI({streamOrigin:'http://private-fixture',streamToken:'s'.repeat(40),gatewayToken:'g'.repeat(40),publicOrigin:'http://viewer.test',application:app,thumbnails:{get(){},close(){}},fetcher:async()=>{
   forwarded++;return new Response(new Uint8Array([1,2,3,4]),{status:206,headers:{'Content-Type':'video/mp4','Content-Length':'4','Content-Range':'bytes 0-3/1000'}});
@@ -29,6 +29,12 @@ test('invalid traffic cannot exhaust legitimate playback; rotating IPs cannot ev
  }
  for(let n=0;n<=180;n++)assert.equal(await request(first),n<180?401:429);
  assert.equal(lookups,0);assert.equal(forwarded,0);
+ sourceRetryAt=new Date(Date.now()+30000);
+ const probe=await fetch(`${origin}/api/playback/${first}/stream`,{method:'HEAD',headers:{'X-Gateway-Token':'g'.repeat(40),Cookie:`hh_playback=${tokens.get(first)}; hh_viewer=${viewerToken}`}});
+ assert.equal(probe.status,503);
+ assert.ok(Number(probe.headers.get('retry-after'))>0&&Number(probe.headers.get('retry-after'))<=30);
+ assert.equal(forwarded,0);
+ sourceRetryAt=null;
  assert.equal(await request(first,{authorized:true}),206);
  for(let n=1;n<180;n++)assert.equal(await request(first,{authorized:true,ip:n%2?'203.0.113.2':'198.51.100.7'}),206);
  assert.equal(await request(first,{authorized:true,ip:'203.0.113.3'}),429);assert.equal(forwarded,180);

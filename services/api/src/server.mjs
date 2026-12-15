@@ -134,6 +134,8 @@ export function createAPI({streamOrigin,streamToken,gatewayToken='',publicOrigin
     }catch(error){
       application?.security?.record(({VIP_STREAM_LIMIT:'VIP_STREAM_LIMIT',SESSION_UPSTREAM_LIMIT:'SESSION_REQUEST_LIMIT',MEMORY_PRESSURE:'RESOURCE_PRESSURE',MEMBERSHIP_REQUIRED:'VIP_DENIED',PLAYBACK_GRANT_INVALID:'INVALID_GRANT',PLAYBACK_GRANT_EXPIRED:'EXPIRED_GRANT',PLAYBACK_SESSION_REVOKED:'REVOKED_SESSION',PLAYBACK_SESSION_EXPIRED:'EXPIRED_SESSION',PLAYBACK_GRANT_SCOPE:'CROSS_VIDEO',PLAYBACK_ACCESS_CHANGED:'ACCESS_CHANGED'})[error.code]);
       if(!error.status&&Date.now()>=nextDependencyLog){nextDependencyLog=Date.now()+10000;console.log(JSON.stringify({event:'api_dependency_error',code:/^P\d{4}$/.test(error.code||'')?error.code:'DEPENDENCY_ERROR'}));}
+      // The player's HEAD probe must wait out the actual source cooldown.
+      if(!res.headersSent&&error.code==='SOURCE_TEMPORARY'&&Number.isSafeInteger(error.retryAfter))res.setHeader('Retry-After',String(error.retryAfter));
       if(!res.headersSent&&['P2034','P2002'].includes(error.code))return json(res,409,{message:'A conflicting update occurred. Refresh the record and try again.'});
       if(!res.headersSent)json(res,error.status||503,{message:error.status?error.message:'Application service is temporarily unavailable. Please retry shortly.',...(error.status&&error.code?{code:error.code}:{})});else res.destroy();
     }finally{release();}

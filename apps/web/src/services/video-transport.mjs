@@ -14,7 +14,7 @@ const RECOVERY_WINDOW=45000,STALL_TIMEOUT=20000;
 
 export function createVideoTransport({element,source,duration,getDuration=()=>duration,onWaiting,onError,onBlocked,revalidate,fetcher=fetch,schedule=setTimeout,cancel=clearTimeout,now=Date.now}){
  let disposed=false,failed=false,recovering=false,reloading=false,timer,stallTimer,probe,attempts=0,started=null,target=null,lastPosition=element.currentTime||0,lastDuration=element.duration,wasPlaying=!element.paused,restorePlaying=false,lastSeek=0;
- let awaitingPlay=false,playAttempt=0;
+ let awaitingPlay=false,playAttempt=0,decodeFailed=false;
  function clearStall(){cancel(stallTimer);stallTimer=undefined;}
  function waiting(){
   if(disposed||failed||(target===null&&element.paused&&!restorePlaying&&!awaitingPlay))return;
@@ -39,14 +39,20 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
   if(element.src){element.removeAttribute('src');element.load();}
   onWaiting(false);onError(message);
  };
- const retry=delay=>{
+ const retry=(delay,exhausted='The connection could not recover. Check your connection and try again.')=>{
   if(disposed)return;
   const remaining=RECOVERY_WINDOW-(now()-started);
-  if(++attempts>6||remaining<=0){fail('The connection could not recover. Check your connection and try again.');return;}
+  if(++attempts>6||remaining<=0){fail(exhausted);return;}
   timer=schedule(()=>{
    if(disposed)return;
    if(now()-started>=RECOVERY_WINDOW){fail('The connection could not recover. Check your connection and try again.');return;}
-   recovering=false;reloading=true;element.src=source;element.load();waiting();
+   recovering=false;reloading=true;element.src=source;element.load();
+   // With preload="metadata", waiting for canplay before play() can deadlock.
+   // metadata() restores the target on this same element before playback.
+   if(restorePlaying){
+    restorePlaying=false;
+    void requestPlay().catch(error=>{if(!disposed&&error.name==='NotAllowedError')onBlocked?.();});
+   }else waiting();
   },Math.min(remaining,Math.max(delay,Math.min(4000,500*2**(attempts-1)))));
  };
  async function error(){
@@ -56,6 +62,8 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
   recovering=true;if(started===null)started=now();
   playAttempt++;awaitingPlay=false;
   const mediaCode=element.error?.code;
+  const repeatedDecode=decodeFailed&&mediaCode===3;
+  decodeFailed=mediaCode===3;
   target=queue.target()??target??(Number.isFinite(element.currentTime)&&element.currentTime>0?element.currentTime:lastPosition);
   restorePlaying=wasPlaying;onError('');onWaiting(true);
   // Stop the failed/canceled body before probing/reloading so it can release its
@@ -74,8 +82,10 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
     const after=response.headers.get('retry-after');const seconds=Number(after);const delay=after?(Number.isFinite(seconds)?seconds*1000:Date.parse(after)-now()):0;retry(Number.isFinite(delay)?Math.max(0,delay):0);return;
    }
    if(!response.ok){fail('Playback could not be resumed. Please try again.');return;}
-   if([3,4].includes(mediaCode)&&attempts>0&&!lastSeek){fail(mediaCode===4?'This browser cannot play this video’s container or codec.':'This browser could not decode this video.');return;}
-   retry(500);
+   // HEAD validates metadata only. Chrome also reports SRC_NOT_SUPPORTED
+   // when a temporary GET failure occurs before the first media bytes arrive.
+   if(repeatedDecode&&!lastSeek){fail('This browser could not decode this video.');return;}
+   retry(500,mediaCode===4?'The stream did not open. The source may be unavailable or this browser may not support the video format.':undefined);
   }catch(error){if(!disposed&&error.name!=='AbortError')retry(1000);}
  }
  function metadata(){
@@ -88,16 +98,11 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
  function canPlay(){
   if(disposed||failed||recovering||element.seeking||!reachedTarget())return;
   target=null;reloading=false;
-  if(restorePlaying){
-   restorePlaying=false;
-   void requestPlay().catch(error=>{if(!disposed&&error.name==='NotAllowedError')onBlocked?.();});
-   return;
-  }
   if(awaitingPlay)return;
   clearStall();onWaiting(false);
   if(element.paused){attempts=0;started=null;lastSeek=0;}
  }
- const playing=()=>{if(!disposed&&!failed&&!recovering){awaitingPlay=false;wasPlaying=true;canPlay();}};
+ const playing=()=>{if(!disposed&&!failed&&!recovering){decodeFailed=false;awaitingPlay=false;wasPlaying=true;canPlay();}};
  const pause=()=>{if(!element.error&&!recovering&&!reloading){awaitingPlay=false;wasPlaying=false;if(target===null){clearStall();onWaiting(false);}}};
  const seeked=()=>{
   if(recovering||!reachedTarget())return;
@@ -137,7 +142,7 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
    if(element.readyState>0)metadata();
    return requestPlay();
   },
-  retry(){failed=false;attempts=0;started=null;void error();},
+  retry(){failed=false;attempts=0;started=null;decodeFailed=false;void error();},
   close(){disposed=true;cancel(timer);clearStall();queue.clear();probe?.abort();element.removeEventListener('play',playIntent);element.removeEventListener('pause',pause);element.removeEventListener('timeupdate',time);}
  };
 }

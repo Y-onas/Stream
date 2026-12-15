@@ -31,7 +31,8 @@ export function createPlayback({db,config,production,actor,viewer,settings,now,l
   async function policy(video,accountSessionId,database=db,platform,identity){
     if((platform||await settings.get()).maintenanceMode)throw new HttpError(503,'Playback is temporarily unavailable.','MAINTENANCE');
     if(!video||!video.published||!video.available||video.adminUnavailable)throw new HttpError(404,'Video is not available.');
-    if(video.sourceRetryAt&&video.sourceRetryAt>now())throw new HttpError(503,'The video source is temporarily unavailable. Please try again shortly.','SOURCE_TEMPORARY');
+    const retryMs=video.sourceRetryAt?video.sourceRetryAt-now():0;
+    if(retryMs>0)throw Object.assign(new HttpError(503,'The video source is temporarily unavailable. Please try again shortly.','SOURCE_TEMPORARY'),{retryAfter:Math.ceil(retryMs/1000)});
     if(video.accessType==='FREE')return {deadline:new Date(+now()+grants.ttl*1000),session:null};
     if(video.accessType!=='VIP')throw denied();
     const session=identity?identity.account:accountSessionId?await database.userSession.findUnique({where:{id:accountSessionId},include:{user:true}}):null;
