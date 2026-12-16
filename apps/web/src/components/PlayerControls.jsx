@@ -1,7 +1,7 @@
 import {useEffect,useLayoutEffect,useId,useRef,useState} from 'react';
 import {Play,Pause,RotateCcw,RotateCw,Volume2,VolumeX,Settings,Maximize,Minimize,Smartphone,ChevronLeft,ChevronRight,Check,X} from 'lucide-react';
 import {PLAYBACK_RATES,setPlaybackSpeed,setSoundEnabled,originalQuality,playerTime} from '../services/player-preferences.mjs';
-import {isBuffering,pauseWhileBuffering} from '../services/playback-buffer.mjs';
+import {bufferedSeconds} from '../services/playback-buffer.mjs';
 
 export function PlayerControls({player,fullscreen,mediaKey,ready,disabled,starting=false,onPlay,onSeekBy,onSeekTo}){
  const [media,setMedia]=useState({paused:true,position:0,duration:0,buffered:0,volume:1,sound:true,rate:1,quality:'Original stream'}),[visible,setVisible]=useState(true),[settings,setSettings]=useState(null),[notice,setNotice]=useState('');
@@ -12,7 +12,7 @@ export function PlayerControls({player,fullscreen,mediaKey,ready,disabled,starti
  // A user gesture must be allowed to start loading even before metadata exists.
  // Only seeking needs a known duration; gating Play on it can strand a browser
  // that deferred preload, especially on a slow source or a mobile connection.
- function togglePlay(){const el=player.current;if(!el||latest.current.disabled)return;if(pauseWhileBuffering(el)){reveal();return;}if(el.paused){void (latest.current.onPlay?.()??el.play()).then(()=>setNotice('')).catch(error=>{if(error.name!=='AbortError')setNotice('Press Play to start this video.');});}else el.pause();reveal();}
+ function togglePlay(){const el=player.current;if(!el||latest.current.disabled)return;if(el.paused){void (latest.current.onPlay?.()??el.play()).then(()=>setNotice('')).catch(error=>{if(error.name!=='AbortError')setNotice('Press Play to start this video.');});}else el.pause();reveal();}
  function showSeek(target){if(Number.isFinite(target)){pendingSeek.current=target;setMedia(old=>({...old,position:target}));}reveal();}
  function seekBy(seconds){if(latest.current.disabled||!latest.current.ready)return;showSeek(latest.current.onSeekBy(seconds));}
  function sound(enabled){const el=player.current;if(!el)return;setSoundEnabled(el,enabled,prefs.current.lastVolume);prefs.current.muted=el.muted;prefs.current.volume=el.volume;reveal();}
@@ -21,13 +21,13 @@ export function PlayerControls({player,fullscreen,mediaKey,ready,disabled,starti
  useLayoutEffect(()=>{
   const el=player.current,frame=el?.closest('.player-frame');if(!el||!frame)return;
   pendingSeek.current=null;
-  const update=()=>{let buffered=0;for(let i=0;i<el.buffered.length;i++)if(el.buffered.start(i)<=el.currentTime+.25)buffered=Math.max(buffered,el.buffered.end(i));setMedia({paused:(el.paused&&!isBuffering(el))||el.ended,position:pendingSeek.current??(el.currentTime||0),duration:Number.isFinite(el.duration)?el.duration:0,buffered,volume:el.volume,sound:!el.muted&&el.volume>0,rate:el.playbackRate,quality:originalQuality(el).label});};
+  const update=()=>{const buffered=el.currentTime+bufferedSeconds(el);setMedia({paused:el.paused||el.ended,position:pendingSeek.current??(el.currentTime||0),duration:Number.isFinite(el.duration)?el.duration:0,buffered,volume:el.volume,sound:!el.muted&&el.volume>0,rate:el.playbackRate,quality:originalQuality(el).label});};
   const metadata=()=>{try{setPlaybackSpeed(el,prefs.current.rate);if(el.volume!==prefs.current.volume)el.volume=prefs.current.volume;if(el.muted!==prefs.current.muted)el.muted=prefs.current.muted;}catch{}update();};
   const audio=()=>{prefs.current.volume=el.volume;prefs.current.muted=el.muted;if(el.volume>0)prefs.current.lastVolume=el.volume;update();};
   const rate=()=>{prefs.current.rate=el.playbackRate;update();};
   const playing=()=>{update();reveal();},paused=()=>{update();setVisible(true);clearTimeout(hideTimer.current);};
   const seeked=()=>{if(pendingSeek.current!==null&&Math.abs(el.currentTime-pendingSeek.current)<.25)pendingSeek.current=null;update();};
-  const events={loadedmetadata:metadata,durationchange:update,timeupdate:update,progress:update,seeking:update,seeked,play:playing,playing,pause:paused,bufferpause:paused,ended:paused,volumechange:audio,ratechange:rate,resize:update};
+  const events={loadedmetadata:metadata,durationchange:update,timeupdate:update,progress:update,seeking:update,seeked,play:playing,playing,pause:paused,ended:paused,volumechange:audio,ratechange:rate,resize:update};
   for(const [name,fn] of Object.entries(events))el.addEventListener(name,fn);
   const key=event=>{
    if(event.key==='Escape'&&latest.current.settings){event.preventDefault();closeSettings();return;}

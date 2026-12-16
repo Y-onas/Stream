@@ -27,14 +27,13 @@ Attaching controls does not replace the media element, reset its source, call `l
 ## Original-file delivery
 
 The player requests automatic buffering when authorized playback begins.
-It measures contiguous media at the current playhead, excluding gaps and
-previously watched positions. The target is two seconds on startup with at
-most 800 ms of additional waiting, and five seconds after a jump with up to
-five seconds of additional waiting. Repeated stalls within 30 seconds raise
-the target to eight and then ten seconds, with a maximum eight-second hold.
-Targets account for playback speed and the remaining video length. A user
-pause cancels automatic resume. Buffering time does not earn watch credit.
-The same video element and authorized URL supply all bytes.
+Chrome can play available frames immediately while downloading more data.
+The player never pauses the video to wait for a fixed buffer target.
+After a jump it checks for progress at the destination after eight seconds.
+If contiguous media is still arriving, the player allows up to 20 seconds
+total before retrying that range. Actual playback progress clears the loading
+indicator even if a browser omits the playing event. A manual pause stays
+paused, including across retries. Buffering time does not earn watch credit.
 
 Clicking a card passes its public metadata to the player in memory, including cards on later catalogue pages. Direct links can fetch the title alongside the catalogue. Playback still waits for server authorization before the browser receives a stream URL.
 

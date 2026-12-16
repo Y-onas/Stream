@@ -2,7 +2,6 @@ import {useEffect,useRef} from 'react';
 import {api} from '../services/api.mjs';
 import {useAccount} from './useAccount';
 import {createHeartbeatQueue} from '../services/heartbeat-queue.mjs';
-import {isBuffering} from '../services/playback-buffer.mjs';
 export function useQualifiedView(player,video,revision,enabled,authorizedSessionId,initialSequence,finalReports,{onDenied,onCounted}){
  const account=useAccount(),statistics=useRef(null),latest=useRef(null);
  latest.current={onDenied,onCounted,refreshLibrary:account.refreshLibrary};
@@ -25,9 +24,9 @@ export function useQualifiedView(player,video,revision,enabled,authorizedSession
   function send(data){if(data)void session.queue.report(data);}
   function report(){sample();send(packet());schedule();}
   function schedule(){clearTimeout(timer);timer=setTimeout(report,!qualified&&state==='PLAYING'?10000:30000);}
-  const playbackState=()=>isBuffering(el)?'BUFFERING':el.paused||el.ended?'PAUSED':el.readyState>=3?'PLAYING':'BUFFERING';
+  const playbackState=()=>el.paused||el.ended?'PAUSED':el.readyState>=3?'PLAYING':'BUFFERING';
   const playing=()=>{sample();state=playbackState();report();};
-  const pause=()=>{sample();state=isBuffering(el)?'BUFFERING':'PAUSED';report();};
+  const pause=()=>{sample();state='PAUSED';report();};
   const waiting=()=>{sample();state='BUFFERING';report();};
   const seekStart=()=>{
    if(!seeking&&played>0)send(packet(previous));
@@ -45,7 +44,7 @@ export function useQualifiedView(player,video,revision,enabled,authorizedSession
    sample();state='DISCONNECTED';return session.queue.finish(packet());
   };
   finalReports.current=finish;
-  const events={playing,pause,bufferpause:pause,ended:pause,waiting,seeking:seekStart,seeked:seekEnd,loadedmetadata:loaded,timeupdate};
+  const events={playing,pause,ended:pause,waiting,seeking:seekStart,seeked:seekEnd,loadedmetadata:loaded,timeupdate};
   for(const [name,fn]of Object.entries(events))el.addEventListener(name,fn);
   if(el.readyState>0)loaded();else schedule();
   return()=>{disposed=true;clearTimeout(timer);for(const [name,fn]of Object.entries(events))el.removeEventListener(name,fn);};

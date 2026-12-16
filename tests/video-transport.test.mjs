@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createSeekQueue,createVideoTransport} from '../apps/web/src/services/video-transport.mjs';
-import {bufferedSeconds,isBuffering,pauseWhileBuffering} from '../apps/web/src/services/playback-buffer.mjs';
+import {bufferedSeconds} from '../apps/web/src/services/playback-buffer.mjs';
 function scheduler(){let next=0;const work=new Map();return {schedule:(fn,delay)=>{const id=++next;work.set(id,{fn,delay});return id;},cancel:id=>work.delete(id),run(){const [id,job]=work.entries().next().value||[];if(!job)return;work.delete(id);job.fn();return job.delay;},size:()=>work.size};}
 test('rapid forward/back taps become one clamped final seek',()=>{
  const time=scheduler(),targets=[];let position=5;
@@ -28,43 +28,50 @@ function bufferingFixture(){
  el.pause=()=>{el.paused=true;el.dispatchEvent(new Event('pause'));};
  return {...f,advance:ms=>{clock+=ms;},progress:next=>{ranges=next;el.dispatchEvent(new Event('progress'));}};
 }
-test('a jump to 6:00 waits only for contiguous media at the destination',()=>{
+test('starting and seeking to 5:00 never pause a playable stream to fill a buffer',()=>{
  const f=bufferingFixture(),el=f.element;
- f.transport.playing();
- f.transport.seekTo(360);f.time.run();f.transport.seeked();
- assert.ok(isBuffering(el));assert.equal(el.paused,true);
- f.progress([[0,80],[360,362],[365,470]]);
- assert.equal(bufferedSeconds(el),2);assert.equal(el.plays,0);
- f.progress([[0,80],[360,365]]);
- assert.equal(el.plays,1);assert.equal(el.currentTime,360);assert.equal(el.loads,0);
- assert.equal(isBuffering(el),false);
- f.transport.close();
-});
-test('repeat stalls raise the buffer target and manual pause cancels automatic resume',()=>{
- const f=bufferingFixture(),el=f.element;
- f.transport.playing();
- for(const target of [5,8,10]){
-  f.progress([[45,45.1]]);
+ el.currentTime=60;
+ f.progress([[0,60.2]]);f.transport.playing();
+ assert.equal(el.paused,false);
+ f.transport.seekTo(300);f.time.run();
+ f.progress([[0,80],[300,300.2],[305,470]]);
+ assert.ok(Math.abs(bufferedSeconds(el)-.2)<.01);
+ f.transport.seeked();
+ for(let i=0;i<4;i++){
   f.transport.waiting();f.transport.playing();
-  f.progress([[45,45+target-.5]]);
-  assert.ok(isBuffering(el));
-  if(target===10)assert.ok(pauseWhileBuffering(el));
-  f.progress([[45,45+target]]);
-  assert.equal(el.paused,target===10);
+  assert.equal(el.paused,false);
+  assert.equal(f.waiting.at(-1),false);
  }
- assert.equal(el.plays,2);assert.equal(f.waiting.at(-1),false);
+ assert.equal(el.plays,0);assert.equal(el.currentTime,300);assert.equal(el.loads,0);
+ el.pause();f.progress([[300,340]]);
+ assert.equal(el.paused,true);assert.equal(f.time.size(),0);
  f.transport.close();
 });
-test('short startup deadline, fast seeks, and closing during a buffer wait',()=>{
+test('a slow seek gets extra time only while the new range is growing',()=>{
  const f=bufferingFixture(),el=f.element;
- f.progress([[45,45.2]]);f.transport.playing();
- assert.equal(isBuffering(el),true);
- f.advance(800);f.time.run();assert.equal(el.plays,1);f.transport.playing();
- f.progress([[0,75]]);f.transport.seekTo(60);f.time.run();f.transport.seeked();
- assert.equal(isBuffering(el),false);
- f.transport.seekTo(360);f.time.run();f.transport.seeked();
- assert.equal(isBuffering(el),true);f.transport.close();
- f.progress([[360,480]]);assert.equal(el.plays,1);assert.equal(f.time.size(),0);
+ f.transport.seekTo(300);f.time.run();el.seeking=true;
+ f.advance(8000);f.progress([[0,65],[300,300.3]]);
+ assert.equal(f.time.run(),8000);assert.equal(el.loads,0);
+ f.advance(8000);f.progress([[0,65],[300,301]]);
+ assert.equal(f.time.run(),8000);assert.equal(el.loads,0);
+ el.seeking=false;f.transport.seeked();f.transport.playing();
+ assert.equal(f.time.size(),0);assert.equal(el.paused,false);
+ f.transport.close();
+});
+test('media clock progress clears a stale spinner if Chrome omits playing after a seek',()=>{
+ const f=bufferingFixture(),el=f.element;
+ f.transport.seekTo(300);f.time.run();
+ el.seeking=true;el.currentTime=60;el.dispatchEvent(new Event('timeupdate'));
+ assert.equal(f.waiting.at(-1),true);
+ el.seeking=false;el.currentTime=300.5;el.dispatchEvent(new Event('timeupdate'));
+ assert.equal(f.waiting.at(-1),false);assert.equal(f.time.size(),0);
+ f.transport.close();
+});
+test('an interrupted HEAD check leaves a bounded retry, not a stranded spinner',async()=>{
+ const f=fixture(async()=>{throw new DOMException('Interrupted','AbortError');});
+ await f.transport.error();
+ assert.equal(f.time.run(),1000);assert.equal(f.element.src,'/authorized');
+ f.transport.close();
 });
 test('resume starts loading before metadata and seeks once the duration arrives',async()=>{
  const f=fixture(()=>{throw Error('Resume must not authorize or probe a new stream');});
@@ -111,7 +118,7 @@ test('a seek stuck without a media error retries at the same position and ignore
  assert.equal(f.element.currentTime,420);
  f.element.currentTime=120;f.element.readyState=1;f.element.seeking=true;f.element.error=null;
  f.transport.canPlay();assert.equal(f.waiting.at(-1),true);
- clock+=20000;assert.equal(f.time.run(),20000);
+ clock+=8000;assert.equal(f.time.run(),8000);
  await Promise.resolve();
  assert.equal(probes,1);assert.equal(f.element.src,'');
  assert.equal(f.time.run(),500);

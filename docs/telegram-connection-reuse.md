@@ -17,7 +17,7 @@ disk or browser cache, and the VPS still sends each viewer their own stream.
 
 Viewer ranges of at least 1 MiB start with two 128 KiB requests in parallel
 when the pool allows multiple connections. Go sends the first part as soon
-as it arrives and grows to aligned 1 MiB reads. After the first 256 KiB,
+as it arrives and grows to aligned 1 MiB reads. After the first 2 MiB,
 the service can overlap four reads if the configured pool has at least four
 connections per active media request. A busy pool keeps two reads per range.
 This changes read concurrency only. Each request still uses one authorized

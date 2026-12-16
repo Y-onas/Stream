@@ -75,7 +75,9 @@ func (p *rangeParts) size(pos int64) int {
 // Hysteresis keeps the request depth steady around a target.
 func (p *rangeParts) depth(pos int64) int {
 	sent := pos - p.span.Start
-	if sent < 2*int64(p.small) || p.canBoost == nil || !p.canBoost() {
+	// Browsers often abandon an opening range or seek again immediately.
+	// Keep that phase at two reads and only accelerate sustained delivery.
+	if sent < 2*TelegramWindow || p.canBoost == nil || !p.canBoost() {
 		return 2
 	}
 	if p.duration <= 0 {

@@ -93,7 +93,8 @@ func TestAdaptiveReadDepth(t *testing.T) {
 			}
 		}
 		check(0, 2)
-		check(1, 4)
+		check(1, 2)
+		check(2, 4)
 		busy = true
 		check(2, 2)
 		busy = false
@@ -155,7 +156,7 @@ func TestViewerSeekCancelsAllBoostedReads(t *testing.T) {
 		defer cancel()
 		var started, stopped atomic.Int32
 		h := viewerHandler(t, 8*TelegramWindow, func(ctx context.Context, _ int, req *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
-			if req.Offset < TelegramWindow {
+			if req.Offset < 2*TelegramWindow {
 				return &tg.UploadFile{Bytes: make([]byte, req.Limit)}, nil
 			}
 			started.Add(1)
@@ -174,12 +175,12 @@ func TestViewerSeekCancelsAllBoostedReads(t *testing.T) {
 			h.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:8080/media/stream/7", nil).WithContext(ctx))
 		}()
 		synctest.Wait()
-		if started.Load() != 4 || w.Body.Len() != TelegramWindow {
+		if started.Load() != 4 || w.Body.Len() != 2*TelegramWindow {
 			t.Fatal("expected four reads after initial delivery")
 		}
 		cancel()
 		synctest.Wait()
-		if stopped.Load() != 4 || w.Body.Len() != TelegramWindow {
+		if stopped.Load() != 4 || w.Body.Len() != 2*TelegramWindow {
 			t.Fatal("orphaned read or extra bytes after seek")
 		}
 	})

@@ -135,23 +135,25 @@ test('real browser over HTTP recovers seeks and switches fullscreen orientation 
  await click('Exit fullscreen');
  assert.equal(await evaluate(`!!${button('Portrait mode')}`),false);
  assert.equal(await evaluate('document.querySelector(".back-link").inert'),false);
- // An unbuffered jump should build a contiguous reserve before resuming.
- await evaluate(`(()=>{
-  const video=document.querySelector('video'),slider=document.querySelector('[aria-label="Seek video"]');
-  window.seekBuffer=[];
-  video.addEventListener('playing',()=>{
-   if(video.currentTime>=359&&video.currentTime<362&&!video.paused){
-    for(let i=0;i<video.buffered.length;i++)if(video.buffered.start(i)<=video.currentTime&&video.buffered.end(i)>video.currentTime)
-     window.seekBuffer.push(video.buffered.end(i)-video.currentTime);
-   }
-  });
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,'360');
+ // Exercise the same timeline a viewer uses, with no second click on Play.
+ const jump=seconds=>evaluate(`(()=>{
+  const slider=document.querySelector('[aria-label="Seek video"]');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,'${seconds}');
   slider.dispatchEvent(new Event('input',{bubbles:true}));
   return true;
  })()`);
- await wait(()=>evaluate('window.seekBuffer.length>0&&document.querySelector("video").currentTime>362'),'six-minute jump resumes and keeps playing');
- const reserve=await evaluate('window.seekBuffer');
- t.diagnostic('Playback resumed with '+reserve.at(-1).toFixed(2)+' seconds buffered at 6:00');
- assert.ok(reserve.at(-1)>=4.8,'buffer is built at the new playhead');
+ const advancing=seconds=>evaluate(`(()=>{
+  const video=document.querySelector('video');
+  return video===window.seekingFixture&&!video.paused&&!video.seeking&&!video.error&&
+   video.currentTime>${seconds}&&video.currentTime<${seconds+10}&&!document.querySelector('.player-loading,.player-error');
+ })()`);
+ await jump(60);
+ await wait(()=>advancing(61),'playing at 1:00');
+ await evaluate('window.seekPauses=0;window.seekingFixture.addEventListener("pause",()=>window.seekPauses++);true');
+ await jump(300);
+ await wait(()=>advancing(303),'playback continues past 5:03 after jumping from 1:00');
+ assert.equal(await evaluate('window.seekPauses'),0,'the player paused itself after seeking');
+ await jump(360);
+ await wait(()=>advancing(362),'second jump to 6:00 also resumes automatically');
  assert.equal(authorizations,1,'both fullscreen modes keep the same playback session');
 });

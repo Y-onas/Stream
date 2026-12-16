@@ -1,4 +1,4 @@
-import {createPlaybackBuffer} from './playback-buffer.mjs';
+import {bufferedSeconds} from './playback-buffer.mjs';
 
 // Coalesce repeated toolbar taps without issuing a Range request for each tap.
 export function createSeekQueue({position,duration,apply,schedule=setTimeout,cancel=clearTimeout}){
@@ -12,41 +12,48 @@ export function createSeekQueue({position,duration,apply,schedule=setTimeout,can
  };
 }
 
-const RECOVERY_WINDOW=45000,STALL_TIMEOUT=20000;
+const RECOVERY_WINDOW=45000,STALL_TIMEOUT=20000,SEEK_TIMEOUT=8000;
 
 export function createVideoTransport({element,source,duration,getDuration=()=>duration,onWaiting,onError,onBlocked,revalidate,fetcher=fetch,schedule=setTimeout,cancel=clearTimeout,now=Date.now}){
  let disposed=false,failed=false,recovering=false,reloading=false,timer,stallTimer,probe,attempts=0,started=null,target=null,lastPosition=element.currentTime||0,lastDuration=element.duration,wasPlaying=!element.paused,restorePlaying=false,lastSeek=0;
  let awaitingPlay=false,playAttempt=0,decodeFailed=false;
- const buffer=createPlaybackBuffer({element,schedule,cancel,now,
-  onHold(){playAttempt++;awaitingPlay=false;wasPlaying=true;clearStall();onWaiting(true);},
-  onResume(){
-   if(disposed||failed||recovering||!element.src)return;
-   void requestPlay().catch(error=>{if(!disposed&&error.name==='NotAllowedError')onBlocked?.();});
-  },
-  onPause(){target=null;reloading=false;pause();}
- });
  function clearStall(){cancel(stallTimer);stallTimer=undefined;}
  function waiting(){
   if(disposed||failed||(target===null&&element.paused&&!restorePlaying&&!awaitingPlay))return;
   onWaiting(true);
   if(recovering||stallTimer!==undefined)return;
   // Browsers can leave a Range request stalled without dispatching an error.
-  const delay=started===null?STALL_TIMEOUT:Math.max(0,Math.min(STALL_TIMEOUT,RECOVERY_WINDOW-(now()-started)));
-  stallTimer=schedule(()=>{stallTimer=undefined;void error();},delay);
+  const began=now();
+  const seeking=target!==null&&target>0;
+  let buffered=bufferedSeconds(element);
+  function arm(at){
+   const remaining=Math.min(STALL_TIMEOUT-(at-began),started===null?Infinity:RECOVERY_WINDOW-(at-started));
+   const delay=Math.max(0,Math.min(seeking?SEEK_TIMEOUT:STALL_TIMEOUT,remaining));
+   stallTimer=schedule(()=>{
+    stallTimer=undefined;
+    const ahead=bufferedSeconds(element);
+    // Allow an advancing download to finish a seek. A dead range should
+    // release its lease promptly, even if Chrome never emits an error.
+    if(seeking&&reachedTarget()&&ahead>buffered+.1&&now()-began<STALL_TIMEOUT&&
+       (started===null||now()-started<RECOVERY_WINDOW)){
+     buffered=ahead;arm(now());return;
+    }
+    void error();
+   },delay);
+  }
+  arm(began);
  }
  const reachedTarget=()=>target===null||Math.abs(element.currentTime-target)<.25;
  const queue=createSeekQueue({position:()=>target??(Number.isFinite(element.currentTime)?element.currentTime:lastPosition),duration:()=>Number.isFinite(element.duration)?element.duration:Number.isFinite(lastDuration)?lastDuration:getDuration(),apply:next=>{
   lastSeek=now();target=next;lastPosition=next;clearStall();
-  buffer.seek();
   if(!recovering&&element.readyState>0){
    if(!element.seeking&&Math.abs(element.currentTime-next)<.05&&element.readyState>=2){target=null;canPlay();return;}
+   if(!element.paused)element.preload='auto';
    element.currentTime=next;
   }
-  buffer.resume();
   waiting();
  },schedule,cancel});
  const fail=message=>{
-  buffer.clear();
   failed=true;recovering=false;reloading=false;playAttempt++;awaitingPlay=false;
   clearStall();
   if(element.src){element.removeAttribute('src');element.load();}
@@ -70,8 +77,6 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
  };
  async function error(){
   if(disposed||failed||recovering)return;
-  buffer.clear();
-  buffer.underflow();
   clearStall();
   if(started!==null&&now()-started>=RECOVERY_WINDOW){fail('The connection could not recover. Check your connection and try again.');return;}
   recovering=true;if(started===null)started=now();
@@ -101,7 +106,7 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
    // when a temporary GET failure occurs before the first media bytes arrive.
    if(repeatedDecode&&!lastSeek){fail('This browser could not decode this video.');return;}
    retry(500,mediaCode===4?'The stream did not open. The source may be unavailable or this browser may not support the video format.':undefined);
-  }catch(error){if(!disposed&&error.name!=='AbortError')retry(1000);}
+  }catch{if(!disposed)retry(1000);}
  }
  function metadata(){
   lastDuration=element.duration;
@@ -111,7 +116,7 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
   }
  }
  function canPlay(){
-  if(disposed||failed||recovering||buffer.active()||element.seeking||!reachedTarget())return;
+  if(disposed||failed||recovering||element.seeking||!reachedTarget())return;
   target=null;reloading=false;
   if(awaitingPlay)return;
   clearStall();onWaiting(false);
@@ -120,16 +125,29 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
  const playing=()=>{
   if(disposed||failed||recovering||element.paused||element.seeking||!reachedTarget())return;
   decodeFailed=false;awaitingPlay=false;wasPlaying=true;
-  if(!buffer.playable())canPlay();
+  canPlay();
  };
- const pause=()=>{if(!buffer.active()&&element.paused&&!element.error&&!recovering&&!reloading){element.preload='metadata';awaitingPlay=false;wasPlaying=false;if(target===null){clearStall();onWaiting(false);}}};
+ const pause=()=>{if(element.paused&&!element.error&&!recovering&&!reloading){awaitingPlay=false;wasPlaying=false;if(target===null){clearStall();onWaiting(false);}}};
  const seeked=()=>{
   if(recovering||!reachedTarget())return;
   if(Number.isFinite(element.currentTime))lastPosition=element.currentTime;
-  if(!element.paused&&buffer.playable())return;
   if(element.readyState>=(element.paused?2:3))canPlay();
  };
- const time=()=>{if(Number.isFinite(element.currentTime)&&element.readyState>0){if(target===null)lastPosition=element.currentTime;if(!awaitingPlay&&!element.seeking&&!element.error&&target===null&&element.readyState>=3&&now()-lastSeek>3000){attempts=0;started=null;lastSeek=0;}}};
+ const time=()=>{
+  const position=element.currentTime;
+  if(!Number.isFinite(position)||element.readyState===0||recovering||failed||disposed)return;
+  // Chrome can resume decoding after a seek without delivering another
+  // playing event. Don't leave a spinner or reload a moving video.
+  if(stallTimer!==undefined&&!element.paused&&!element.seeking&&!element.error&&
+     element.readyState>=3&&position>lastPosition&&
+     (target===null||(position>=target&&position-target<2))){
+   target=null;playing();
+  }
+  if(target===null)lastPosition=position;
+  if(!awaitingPlay&&!element.seeking&&!element.error&&target===null&&element.readyState>=3&&now()-lastSeek>3000){
+   attempts=0;started=null;lastSeek=0;
+  }
+ };
  // Arm startup before the browser emits any media event. A successful probe
  // or canplay alone does not mean playback actually started.
  function requestPlay(){
@@ -151,20 +169,19 @@ export function createVideoTransport({element,source,duration,getDuration=()=>du
    throw error;
   });
  }
- const playIntent=()=>{if(!element.paused){buffer.clear();element.preload='auto';wasPlaying=true;awaitingPlay=true;waiting();}};
+ const playIntent=()=>{if(!element.paused){element.preload='auto';wasPlaying=true;awaitingPlay=true;waiting();}};
  element.addEventListener('play',playIntent);element.addEventListener('pause',pause);element.addEventListener('timeupdate',time);
- return {seekBy:queue.by,seekTo:queue.to,error,metadata,canPlay,playing,seeked,waiting(){buffer.underflow();waiting();},play:requestPlay,
+ return {seekBy:queue.by,seekTo:queue.to,error,metadata,canPlay,playing,seeked,waiting,play:requestPlay,
   stalled(){if(element.seeking||element.readyState<3)waiting();},
   startAt(position){
    if(disposed||!Number.isFinite(position)||position<0)return;
    // Keep the user gesture synchronous even if metadata has not arrived yet.
    // metadata() applies the requested resume position once duration is known.
-   queue.clear();buffer.clear();target=position;lastPosition=position;
-   if(position>0)buffer.seek();
+   queue.clear();target=position;lastPosition=position;
    if(element.readyState>0)metadata();
    return requestPlay();
   },
   retry(){failed=false;attempts=0;started=null;decodeFailed=false;void error();},
-  close(){disposed=true;buffer.clear();cancel(timer);clearStall();queue.clear();probe?.abort();element.removeEventListener('play',playIntent);element.removeEventListener('pause',pause);element.removeEventListener('timeupdate',time);}
+  close(){disposed=true;cancel(timer);clearStall();queue.clear();probe?.abort();element.removeEventListener('play',playIntent);element.removeEventListener('pause',pause);element.removeEventListener('timeupdate',time);}
  };
 }
