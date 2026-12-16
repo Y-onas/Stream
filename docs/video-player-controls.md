@@ -26,9 +26,19 @@ Attaching controls does not replace the media element, reset its source, call `l
 
 ## Original-file delivery
 
+The player requests automatic buffering when authorized playback begins.
+It measures contiguous media at the current playhead, excluding gaps and
+previously watched positions. The target is two seconds on startup with at
+most 800 ms of additional waiting, and five seconds after a jump with up to
+five seconds of additional waiting. Repeated stalls within 30 seconds raise
+the target to eight and then ten seconds, with a maximum eight-second hold.
+Targets account for playback speed and the remaining video length. A user
+pause cancels automatic resume. Buffering time does not earn watch credit.
+The same video element and authorized URL supply all bytes.
+
 Clicking a card passes its public metadata to the player in memory, including cards on later catalogue pages. Direct links can fetch the title alongside the catalogue. Playback still waits for server authorization before the browser receives a stream URL.
 
-For large viewer requests the Go service normally starts two 128 KiB reads together. Only the first must complete before sending success headers. Subsequent reads grow at aligned offsets up to 1 MiB each. Go writes the exact requested bytes in order, in blocks of at most 64 KiB. Disconnect and authorization revocation cancel both reads. Healthy streams skip the source status write. After a source cooldown expires, Go reports recovery only after flushing the first bytes to the API. The API checks that the source is still eligible for recovery.
+For large viewer requests the Go service normally starts two 128 KiB reads together. Only the first must complete before sending success headers. Subsequent reads grow at aligned offsets up to 1 MiB each, with up to four in flight while building a reserve. Go writes the exact requested bytes in order, in blocks of at most 64 KiB. Disconnect and authorization revocation cancel all outstanding reads. Healthy streams skip the source status write. After a source cooldown expires, Go reports recovery only after flushing the first bytes to the API. The API checks that the source is still eligible for recovery.
 
 Each production HTTP request creates a fresh Telegram backend, whose constructor already resolves the document. Its one-use request provider reuses that fresh metadata rather than immediately making the same lookup twice. Further opens resolve again, document replacements are still rejected, and each reader receives an independent metadata copy. The long-lived development CLI retains its per-request metadata refresh. This removes one Telegram lookup from startup without retaining media bytes or sharing request state.
 

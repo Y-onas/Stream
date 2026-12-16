@@ -135,5 +135,23 @@ test('real browser over HTTP recovers seeks and switches fullscreen orientation 
  await click('Exit fullscreen');
  assert.equal(await evaluate(`!!${button('Portrait mode')}`),false);
  assert.equal(await evaluate('document.querySelector(".back-link").inert'),false);
+ // An unbuffered jump should build a contiguous reserve before resuming.
+ await evaluate(`(()=>{
+  const video=document.querySelector('video'),slider=document.querySelector('[aria-label="Seek video"]');
+  window.seekBuffer=[];
+  video.addEventListener('playing',()=>{
+   if(video.currentTime>=359&&video.currentTime<362&&!video.paused){
+    for(let i=0;i<video.buffered.length;i++)if(video.buffered.start(i)<=video.currentTime&&video.buffered.end(i)>video.currentTime)
+     window.seekBuffer.push(video.buffered.end(i)-video.currentTime);
+   }
+  });
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,'360');
+  slider.dispatchEvent(new Event('input',{bubbles:true}));
+  return true;
+ })()`);
+ await wait(()=>evaluate('window.seekBuffer.length>0&&document.querySelector("video").currentTime>362'),'six-minute jump resumes and keeps playing');
+ const reserve=await evaluate('window.seekBuffer');
+ t.diagnostic('Playback resumed with '+reserve.at(-1).toFixed(2)+' seconds buffered at 6:00');
+ assert.ok(reserve.at(-1)>=4.8,'buffer is built at the new playhead');
  assert.equal(authorizations,1,'both fullscreen modes keep the same playback session');
 });

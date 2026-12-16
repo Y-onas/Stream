@@ -24,6 +24,8 @@ type HTTPOptions struct {
 	// after the small first part.
 	SteadyChunkSize   int
 	ParallelReads     bool
+	DurationSeconds   float64
+	CanBoost          func() bool
 	Concurrency       int
 	RequestTimeout    time.Duration
 	WriteTimeout      time.Duration

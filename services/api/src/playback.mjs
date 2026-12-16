@@ -144,6 +144,7 @@ export function createPlayback({db,config,production,actor,viewer,settings,now,l
       else{
         const current=await state(claims);
         result={key:current.play.video.id,videoId:claims.vid,leaseUntil:current.leaseUntil};
+        if(!active&&current.play.video.durationSeconds>0)result.durationSeconds=current.play.video.durationSeconds;
         // Policy already rejected active cooldowns. Only a previously failed
         // source needs a success report from Go after the first bytes arrive.
         if(!active&&current.play.video.sourceRetryAt)result.recoveringSource=true;

@@ -217,7 +217,7 @@ func signed(t *testing.T, key *rsa.PrivateKey, change func(*Claims)) string {
 }
 func TestOnlySignedWorkerRequestsAreProbes(t *testing.T) {
 	v, key := testVerifier(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(lease{Key: "channel-42-3", VideoID: testVideo, Until: time.Now().Add(time.Minute).UnixMilli(), RecoveringSource: true})
+		json.NewEncoder(w).Encode(lease{Key: "channel-42-3", VideoID: testVideo, Until: time.Now().Add(time.Minute).UnixMilli(), RecoveringSource: true, DurationSeconds: 479.5})
 	})
 	for _, worker := range []bool{false, true} {
 		value := signed(t, key, func(c *Claims) {
@@ -234,6 +234,9 @@ func TestOnlySignedWorkerRequestsAreProbes(t *testing.T) {
 		}
 		if NeedsSourceRecovery(ctx) != !worker {
 			t.Errorf("incorrect source recovery for worker=%v", worker)
+		}
+		if DurationSeconds(ctx) != 479.5 {
+			t.Error("missing duration hint")
 		}
 		stop()
 	}

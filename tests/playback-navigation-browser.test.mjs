@@ -275,8 +275,13 @@ test('real browser over HTTP: silent VIP authorization, renewal, denial and navi
  await cdp('Page.navigate',{url:origin+'/?period=week'});
  const rail='.trending-section .rail';
  const rankedCard=`${rail} [data-video-card="${videos[4].id}"]`;
- await wait(()=>evaluate(`!!document.querySelector('${rankedCard}')`));
- await evaluate(`document.querySelector('${rankedCard}').scrollIntoView({block:'center',inline:'start'});true`);
+ // The previous page can still contain this same card while Chrome navigates.
+ await wait(()=>evaluate(`(()=>{
+  const card=document.querySelector('${rankedCard}');
+  if(location.search!=='?period=week'||!card)return false;
+  card.scrollIntoView({block:'center',inline:'start'});
+  return true;
+ })()`),'weekly Trending card is ready');
  const railOffset=()=>evaluate(`document.querySelector('${rail}')?.scrollLeft??0`);
  await wait(async()=>await railOffset()>500);
  const originalLeft=await railOffset();

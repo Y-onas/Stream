@@ -48,10 +48,11 @@ type Verifier struct {
 	ClockTolerance                           time.Duration
 }
 type lease struct {
-	Key              string `json:"key"`
-	VideoID          string `json:"videoId"`
-	Until            int64  `json:"leaseUntil"`
-	RecoveringSource bool   `json:"recoveringSource,omitempty"`
+	Key              string  `json:"key"`
+	VideoID          string  `json:"videoId"`
+	Until            int64   `json:"leaseUntil"`
+	RecoveringSource bool    `json:"recoveringSource,omitempty"`
+	DurationSeconds  float64 `json:"durationSeconds,omitempty"`
 }
 
 func New(publicPEM []byte, issuer, audience, checkURL, serviceToken string, interval time.Duration) (*Verifier, error) {
@@ -142,6 +143,13 @@ func (v *Verifier) openingLease(parent context.Context, value, videoID, reservat
 
 type probeKey struct{}
 type recoveryKey struct{}
+type durationKey struct{}
+
+// DurationSeconds is a delivery hint, never an authorization deadline.
+func DurationSeconds(ctx context.Context) float64 {
+	seconds, _ := ctx.Value(durationKey{}).(float64)
+	return seconds
+}
 
 // NeedsSourceRecovery comes only from Node's authenticated opening lease.
 func NeedsSourceRecovery(ctx context.Context) bool {
@@ -180,6 +188,9 @@ func (v *Verifier) Open(parent context.Context, w http.ResponseWriter, value, vi
 		initial.Until = min(initial.Until, claims.ExpiresAt.UnixMilli())
 	} else if initial.RecoveringSource {
 		parent = context.WithValue(parent, recoveryKey{}, true)
+	}
+	if initial.DurationSeconds > 0 {
+		parent = context.WithValue(parent, durationKey{}, initial.DurationSeconds)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var finished atomic.Bool

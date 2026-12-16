@@ -49,7 +49,7 @@ func TestViewerDeliveryTiming(t *testing.T) {
 		data := bytes.Repeat(fixture(), 4)[:8*TelegramWindow]
 		var previous timedResponse
 		var previousDuration time.Duration
-		for _, parallel := range []bool{false, true} {
+		for _, depth := range []int{1, 2, 4} {
 			var active, peak atomic.Int32
 			var transferred atomic.Int64
 			h := viewerHandler(t, len(data), func(ctx context.Context, _ int, req *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
@@ -61,23 +61,50 @@ func TestViewerDeliveryTiming(t *testing.T) {
 				transferred.Add(int64(req.Limit))
 				return &tg.UploadFile{Bytes: data[req.Offset : req.Offset+int64(req.Limit)]}, ctx.Err()
 			})
-			if !parallel {
+			if depth == 1 {
 				h.opts.ChunkSize = 256 * 1024
 				h.opts.ParallelReads = false
 			}
+			h.opts.CanBoost = func() bool { return depth == 4 }
+			h.opts.DurationSeconds = 4
 			w := timedResponse{ResponseRecorder: httptest.NewRecorder(), start: time.Now()}
 			h.ServeHTTP(&w, httptest.NewRequest("GET", "http://127.0.0.1:8080/media/stream/7", nil))
 			elapsed := time.Since(w.start)
-			t.Logf("parallel=%v first write=%v first MiB=%v 8 MiB=%v peak reads=%d", parallel, w.first, w.firstMiB, elapsed, peak.Load())
+			t.Logf("depth=%d first write=%v first MiB=%v 8 MiB=%v peak reads=%d", depth, w.first, w.firstMiB, elapsed, peak.Load())
 			if !bytes.Equal(w.Body.Bytes(), data) || transferred.Load() != int64(len(data)) {
 				t.Fatal("corrupt or duplicate bytes")
 			}
-			if !parallel {
-				previous, previousDuration = w, elapsed
-			} else if peak.Load() != 2 || w.first >= previous.first || w.firstMiB >= previous.firstMiB || elapsed >= previousDuration {
-				t.Fatal("expected earlier delivery with two bounded reads")
+			if int(peak.Load()) != depth || (depth > 1 && (w.first > previous.first || w.firstMiB > previous.firstMiB || elapsed >= previousDuration)) {
+				t.Fatal("unexpected delivery time or parallelism")
+			}
+			previous, previousDuration = w, elapsed
+		}
+	})
+}
+
+func TestAdaptiveReadDepth(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		busy := false
+		p := rangeParts{span: ByteRange{Start: 8 * TelegramWindow}, fileSize: 200 * TelegramWindow, small: 128 * 1024, started: time.Now(), duration: 200, canBoost: func() bool { return !busy }}
+		check := func(mib int64, want int) {
+			t.Helper()
+			if got := p.depth(p.span.Start + mib*TelegramWindow); got != want {
+				t.Fatalf("delivered %d MiB: depth %d, want %d", mib, got, want)
 			}
 		}
+		check(0, 2)
+		check(1, 4)
+		busy = true
+		check(2, 2)
+		busy = false
+		check(3, 4)
+		check(121, 2)
+		time.Sleep(112 * time.Second)
+		check(122, 4)
+		check(143, 2)
+		p.duration = 0
+		check(2, 4)
+		check(17, 2)
 	})
 }
 
@@ -96,6 +123,7 @@ func TestViewerRangeOrderAndRecovery(t *testing.T) {
 				}
 				return &tg.UploadFile{Bytes: data[req.Offset:min(int64(len(data)), req.Offset+int64(req.Limit))]}, ctx.Err()
 			})
+			h.opts.CanBoost = func() bool { return true }
 			if call(h, "HEAD", value).Code != 200 || reads.Load() != 0 {
 				t.Fatal("HEAD consumed media")
 			}
@@ -121,13 +149,13 @@ func TestViewerRangeOrderAndRecovery(t *testing.T) {
 	})
 }
 
-func TestViewerSeekCancelsBothReads(t *testing.T) {
+func TestViewerSeekCancelsAllBoostedReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var started, stopped atomic.Int32
 		h := viewerHandler(t, 8*TelegramWindow, func(ctx context.Context, _ int, req *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
-			if req.Offset == 0 {
+			if req.Offset < TelegramWindow {
 				return &tg.UploadFile{Bytes: make([]byte, req.Limit)}, nil
 			}
 			started.Add(1)
@@ -135,6 +163,7 @@ func TestViewerSeekCancelsBothReads(t *testing.T) {
 			stopped.Add(1)
 			return nil, ctx.Err()
 		})
+		h.opts.CanBoost = func() bool { return true }
 		w := httptest.NewRecorder()
 		go func() {
 			defer func() {
@@ -145,12 +174,12 @@ func TestViewerSeekCancelsBothReads(t *testing.T) {
 			h.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:8080/media/stream/7", nil).WithContext(ctx))
 		}()
 		synctest.Wait()
-		if started.Load() != 2 || w.Body.Len() != 128*1024 {
-			t.Fatal("expected two reads after initial delivery")
+		if started.Load() != 4 || w.Body.Len() != TelegramWindow {
+			t.Fatal("expected four reads after initial delivery")
 		}
 		cancel()
 		synctest.Wait()
-		if stopped.Load() != 2 || w.Body.Len() != 128*1024 {
+		if stopped.Load() != 4 || w.Body.Len() != TelegramWindow {
 			t.Fatal("orphaned read or extra bytes after seek")
 		}
 	})

@@ -232,6 +232,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if viewerGET {
 		options.ChunkSize = 128 * 1024
 		options.ParallelReads = s.fileConnections > 1
+		options.DurationSeconds = playback.DurationSeconds(ctx)
+		if options.DurationSeconds == 0 && record.Video.Duration != nil {
+			options.DurationSeconds = *record.Video.Duration
+		}
+		// Forego extra reads when the shared pool is busy. Playback itself
+		// is never denied or terminated based on concurrent viewer counts.
+		options.CanBoost = func() bool { return s.activeMedia.Load() <= int64(s.fileConnections/4) }
 		if playback.NeedsSourceRecovery(ctx) {
 			options.OnSourceReady = func() { s.authorization.Source(key, "AVAILABLE") }
 		}

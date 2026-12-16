@@ -1,22 +1,37 @@
 package streaming
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+	"time"
+)
 
 type partResult struct {
 	data []byte
 	err  error
 }
 
-// One viewer range owns two independent readers at most. The HTTP writer
-// requests the next part only after draining the previous one, so a blocked
-// client cannot cause unbounded Telegram reads.
+// Each slot has its own mutable Telegram reference. Reuse a slot only after
+// its result was consumed and the HTTP writer drained that part.
+type readSlot struct {
+	reader telegramReader
+	result chan partResult
+}
+
 type rangeParts struct {
 	ctx           context.Context
 	fileSize      int64
 	span          ByteRange
 	small, steady int
-	reader, spare PartReader
-	pending       <-chan partResult
+	reader        PartReader
+	slots         []readSlot
+	head, queued  int
+	cursor        int64
+	failed        atomic.Bool
+	started       time.Time
+	duration      float64
+	canBoost      func() bool
+	boosting      bool
 }
 
 func newRangeParts(ctx context.Context, reader PartReader, fileSize int64, span ByteRange, opts HTTPOptions) *rangeParts {
@@ -28,8 +43,13 @@ func newRangeParts(ctx context.Context, reader PartReader, fileSize int64, span 
 			// Part refreshes expired references and handles DC migration by
 			// replacing r.doc. Fork before either read so neither reader
 			// can mutate the other's state.
-			other := *r
-			p.spare = &other
+			p.cursor = span.Start
+			p.started = time.Now()
+			p.duration, p.canBoost = opts.DurationSeconds, opts.CanBoost
+			p.slots = make([]readSlot, 4)
+			for i := range p.slots {
+				p.slots[i] = readSlot{reader: *r, result: make(chan partResult, 1)}
+			}
 		}
 	}
 	return p
@@ -39,7 +59,7 @@ func (p *rangeParts) size(pos int64) int {
 	remaining := p.span.End - pos + 1
 	// Even a seek just before a window boundary starts with two small
 	// requests. Together the initial pair requests at most 256 KiB.
-	if pos == p.span.Start || (p.spare != nil && pos-p.span.Start <= int64(p.small)) {
+	if pos == p.span.Start || (p.slots != nil && pos-p.span.Start <= int64(p.small)) {
 		return partSizeForLength(p.small, remaining)
 	}
 	size := max(p.small, p.steady)
@@ -50,49 +70,72 @@ func (p *rangeParts) size(pos int64) int {
 	return partSizeForLength(size, remaining)
 }
 
-func (p *rangeParts) start(pos int64, size int) <-chan partResult {
-	out := make(chan partResult, 1)
-	reader := p.reader
-	p.reader, p.spare = p.spare, reader
+// Estimate how much media this response has delivered beyond 1x playback.
+// The browser knows the exact buffered intervals and controls backpressure.
+// Hysteresis keeps the request depth steady around a target.
+func (p *rangeParts) depth(pos int64) int {
+	sent := pos - p.span.Start
+	if sent < 2*int64(p.small) || p.canBoost == nil || !p.canBoost() {
+		return 2
+	}
+	if p.duration <= 0 {
+		// Unknown bitrate: accelerate just the opening of this range.
+		if sent < 16*TelegramWindow {
+			return 4
+		}
+		return 2
+	}
+	elapsed := time.Since(p.started).Seconds()
+	media := float64(sent) / float64(p.fileSize) * p.duration
+	goal := 30.0
+	if media >= 4*elapsed {
+		goal = 120
+	} else if media >= 2*elapsed {
+		goal = 60
+	}
+	ahead := media - elapsed
+	if ahead < goal/2 {
+		p.boosting = true
+	} else if ahead >= goal {
+		p.boosting = false
+	}
+	if p.boosting {
+		return 4
+	}
+	return 2
+}
+
+func (p *rangeParts) start(slot *readSlot, pos int64, size int) {
 	go func() {
-		data, err := ReadChunk(p.ctx, reader, p.fileSize, pos, p.span.End, size)
+		data, err := ReadChunk(p.ctx, &slot.reader, p.fileSize, pos, p.span.End, size)
+		if err != nil {
+			p.failed.Store(true)
+		}
 		// Cancellation or an earlier error can leave this result unread.
-		out <- partResult{data, err}
+		slot.result <- partResult{data, err}
 	}()
-	return out
 }
 
 func (p *rangeParts) next(pos int64) ([]byte, error) {
-	size := p.size(pos)
-	if p.spare == nil {
-		return ReadChunk(p.ctx, p.reader, p.fileSize, pos, p.span.End, size)
+	if p.slots == nil {
+		return ReadChunk(p.ctx, p.reader, p.fileSize, pos, p.span.End, p.size(pos))
 	}
-	ready := p.pending
-	if ready == nil {
-		ready = p.start(pos, size)
-	} else {
-		// Do not send another request after an already reported rate limit
-		// or other error in the part that finished ahead of the writer.
-		select {
-		case result := <-ready:
-			if result.err != nil {
-				return nil, result.err
-			}
-			p.queueFollowing(pos, size)
-			return result.data, nil
-		default:
-		}
+	// Refill in byte order. A completed error (including FLOOD_WAIT)
+	// stops new work while any preceding parts finish in order.
+	depth := p.depth(pos)
+	for p.queued < depth && p.cursor <= p.span.End && !p.failed.Load() {
+		size := p.size(p.cursor)
+		slot := &p.slots[(p.head+p.queued)%len(p.slots)]
+		p.start(slot, p.cursor, size)
+		p.queued++
+		step := int64(size) - p.cursor%int64(size)
+		p.cursor += min(step, p.span.End-p.cursor+1)
 	}
-	p.queueFollowing(pos, size)
-	result := <-ready
+	if p.queued == 0 {
+		return nil, ErrRange
+	}
+	result := <-p.slots[p.head].result
+	p.head = (p.head + 1) % len(p.slots)
+	p.queued--
 	return result.data, result.err
-}
-
-func (p *rangeParts) queueFollowing(pos int64, size int) {
-	p.pending = nil
-	// ReadChunk trims the leading bytes of an unaligned HTTP range.
-	step := int64(size) - pos%int64(size)
-	if step <= p.span.End-pos {
-		p.pending = p.start(pos+step, p.size(pos+step))
-	}
 }
