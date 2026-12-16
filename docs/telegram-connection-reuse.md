@@ -15,11 +15,14 @@ leave the lookup immediately, and the last departing reader cancels unfinished
 work. Video bytes only pass through bounded response buffers. This creates no
 disk or browser cache, and the VPS still sends each viewer their own stream.
 
-Viewer ranges of at least 1 MiB start with two 128 KiB requests in parallel
+Viewer ranges of at least 256 KiB start with two 128 KiB requests in parallel
 when the pool allows multiple connections. Go sends the first part as soon
-as it arrives and grows to aligned 1 MiB reads. After the first 2 MiB,
-the service can overlap four reads if the configured pool has at least four
-connections per active media request. A busy pool keeps two reads per range.
+as it arrives. Ranges under 1 MiB retain small parts. Longer ranges grow to
+aligned 1 MiB reads. After delivering 256 KiB the service can overlap up to
+four reads if the pool has at least four connections per active media request.
+Until 2 MiB have been delivered, only the normal pair can read beyond the
+first 2 MiB of the requested range. This lets small parts arrive together
+while limiting wasted reads on a second seek. A busy pool keeps two reads per range.
 This changes read concurrency only. Each request still uses one authorized
 HTTP range and one lease.
 
@@ -36,7 +39,7 @@ written (up to 4 MiB), plus transport and runtime overhead.
 Each reader handles its own DC migrations and file reference updates.
 A seek or disconnect cancels outstanding work for that range. Up to three
 additional parts may already be in flight when the viewer leaves.
-Smaller ranges, worker probes and single-connection pools use sequential reads.
+Ranges under 256 KiB, worker probes and single-connection pools use sequential reads.
 HEAD requests fetch no media bytes. Existing VIP membership,
 renewal/revocation, per-account session enforcement, leases, progress, Range
 requests and analytics are unchanged. A request's backend close does not close

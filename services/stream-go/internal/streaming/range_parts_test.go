@@ -3,6 +3,7 @@ package streaming
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -82,6 +83,66 @@ func TestViewerDeliveryTiming(t *testing.T) {
 	})
 }
 
+func TestViewerSeekDeliveryTiming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const start = 4 * TelegramWindow
+		data := bytes.Repeat(fixture(), 4)[:8*TelegramWindow]
+		for _, size := range []int{TelegramWindow / 2, 2 * TelegramWindow} {
+			value := fmt.Sprintf("bytes=%d-%d", start, start+size-1)
+			var baseline time.Duration
+			for _, parallel := range []bool{false, true} {
+				var transferred atomic.Int64
+				h := viewerHandler(t, len(data), func(ctx context.Context, _ int, req *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
+					time.Sleep(150*time.Millisecond + time.Second*time.Duration(req.Limit)/(2*TelegramWindow))
+					transferred.Add(int64(req.Limit))
+					return &tg.UploadFile{Bytes: data[req.Offset : req.Offset+int64(req.Limit)]}, ctx.Err()
+				})
+				// Compare with serial small ranges and two reads for large ranges.
+				h.opts.ParallelReads = parallel || size >= TelegramWindow
+				h.opts.CanBoost = func() bool { return parallel }
+				before := time.Now()
+				w := call(h, "GET", value)
+				elapsed := time.Since(before)
+				t.Logf("%d KiB seek, acceleration=%v: %v", size/1024, parallel, elapsed)
+				if w.Code != 206 || !bytes.Equal(w.Body.Bytes(), data[start:start+size]) || transferred.Load() != int64(size) {
+					t.Fatal("wrong seek response or extra Telegram bytes")
+				}
+				if !parallel {
+					baseline = elapsed
+				} else if elapsed >= baseline {
+					t.Errorf("no reduction in delivery time for %s", value)
+				}
+			}
+		}
+	})
+}
+
+func TestOpeningSeekBoundsSpeculativeReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		var requested atomic.Int64
+		h := viewerHandler(t, 8*TelegramWindow, func(ctx context.Context, _ int, req *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
+			requested.Add(int64(req.Limit))
+			if req.Offset >= 256*1024 {
+				<-gate
+			}
+			return &tg.UploadFile{Bytes: make([]byte, req.Limit)}, ctx.Err()
+		})
+		h.opts.CanBoost = func() bool { return true }
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			call(h, "GET", "bytes=0-")
+		}()
+		synctest.Wait()
+		if got := requested.Load(); got != 2*TelegramWindow {
+			t.Errorf("requested %d bytes while blocked after the initial pair", got)
+		}
+		close(gate)
+		<-done
+	})
+}
+
 func TestAdaptiveReadDepth(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		busy := false
@@ -93,9 +154,10 @@ func TestAdaptiveReadDepth(t *testing.T) {
 			}
 		}
 		check(0, 2)
-		check(1, 2)
+		check(1, 4)
 		check(2, 4)
 		busy = true
+		check(1, 2)
 		check(2, 2)
 		busy = false
 		check(3, 4)
@@ -112,7 +174,7 @@ func TestAdaptiveReadDepth(t *testing.T) {
 func TestViewerRangeOrderAndRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		data := bytes.Repeat(fixture(), 3)
-		for _, value := range []string{"bytes=0-1", "bytes=131061-131073", "bytes=800003-4987365", "bytes=-3512480", "bytes=1048575-"} {
+		for _, value := range []string{"bytes=0-1", "bytes=131061-131073", "bytes=1048575-1572862", "bytes=800003-4987365", "bytes=-3512480", "bytes=1048575-"} {
 			var reads atomic.Int32
 			h := viewerHandler(t, len(data), func(ctx context.Context, dc int, req *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
 				reads.Add(1)

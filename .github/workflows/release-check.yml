@@ -22,7 +22,7 @@ jobs:
           cp infrastructure/docker/playback-previous.empty.json "$RUNNER_TEMP/playback-previous.json"
           # These are synthetic keys. Let the image's unprivileged users read them.
           chmod 644 "$RUNNER_TEMP/playback-private.pem" "$RUNNER_TEMP/playback-public.pem"
-          cat > "$RUNNER_TEMP/hub.env" <<EOF
+          cat > "$RUNNER_TEMP/railway.env" <<EOF
           PUBLIC_HOST=hub.example.test
           DATA_BASE_URL=postgresql://fixture:fixture@db.example.test/hub?sslmode=verify-full
           TELEGRAM_API_ID=12345
@@ -32,6 +32,10 @@ jobs:
           API_GATEWAY_TOKEN=fixture-gateway-token-01234567890123456
           CLERK_PUBLIC_KEY=pk_live_fixture
           CLERK_SECRET_KEY=sk_live_fixture
+          EOF
+          # Only Compose mounts the runner's key files. Railway gets inline PEMs.
+          cp "$RUNNER_TEMP/railway.env" "$RUNNER_TEMP/hub.env"
+          cat >> "$RUNNER_TEMP/hub.env" <<EOF
           PLAYBACK_PRIVATE_KEY_PATH=$RUNNER_TEMP/playback-private.pem
           PLAYBACK_PUBLIC_KEY_PATH=$RUNNER_TEMP/playback-public.pem
           PLAYBACK_PREVIOUS_KEYS_PATH=$RUNNER_TEMP/playback-previous.json
@@ -42,18 +46,20 @@ jobs:
           docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml config --quiet
           docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml build
           docker build -f infrastructure/docker/web.Dockerfile --build-arg WEB_CADDYFILE=railway.Caddyfile -t hub-railway-web:check .
-      - name: Check production entrypoints and gateway
+      - name: Check Compose entrypoints and gateway
         run: |
           docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml run --rm --no-deps api node scripts/start-production.mjs --check-config
           docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml run --rm --no-deps stream-go -check-config
           docker compose --env-file "$RUNNER_TEMP/hub.env" -f compose.coolify.yaml run --rm --no-deps proxy caddy validate --config /etc/caddy/Caddyfile
+      - name: Check Railway entrypoints and gateway
+        run: |
           export PLAYBACK_PUBLIC_KEY_PEM="$(cat "$RUNNER_TEMP/playback-public.pem")"
           export PLAYBACK_PRIVATE_KEY_PEM="$(cat "$RUNNER_TEMP/playback-private.pem")"
-          docker run --rm --network none --env-file "$RUNNER_TEMP/hub.env" \
+          docker run --rm --network none --env-file "$RUNNER_TEMP/railway.env" \
             -e PLAYBACK_PUBLIC_KEY_PEM -e PLAYBACK_PRIVATE_KEY_PEM \
             -e PUBLIC_ORIGIN=https://hub.example.test -e STREAM_ORIGIN=http://stream-go.railway.internal:8080 \
             habeshan-hub-api node scripts/start-production.mjs --check-config
-          docker run --rm --network none --env-file "$RUNNER_TEMP/hub.env" --user 0 \
+          docker run --rm --network none --env-file "$RUNNER_TEMP/railway.env" --user 0 \
             --tmpfs /hub-data:rw,mode=700 -e RAILWAY_VOLUME_MOUNT_PATH=/hub-data \
             -e PLAYBACK_PUBLIC_KEY_PEM -e 'STREAM_LISTEN=[::]:8080' habeshan-hub-stream-go -check-config
           docker run --rm -e API_GATEWAY_TOKEN=fixture-gateway-token-01234567890123456 hub-railway-web:check caddy validate --config /etc/caddy/Caddyfile

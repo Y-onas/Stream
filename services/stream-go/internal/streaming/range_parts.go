@@ -11,6 +11,8 @@ type partResult struct {
 	err  error
 }
 
+const openingWindow = 2 * TelegramWindow
+
 // Each slot has its own mutable Telegram reference. Reuse a slot only after
 // its result was consumed and the HTTP writer drained that part.
 type readSlot struct {
@@ -38,7 +40,10 @@ func newRangeParts(ctx context.Context, reader PartReader, fileSize int64, span 
 	p := &rangeParts{ctx: ctx, reader: reader, fileSize: fileSize, span: span, small: opts.ChunkSize, steady: opts.SteadyChunkSize}
 	if span.Length() < TelegramWindow {
 		p.steady = p.small
-	} else if opts.ParallelReads {
+	}
+	// A bounded seek can still require several round trips. Overlap them
+	// using the same aligned parts the sequential reader would request.
+	if opts.ParallelReads && span.Length() >= 2*int64(p.small) {
 		if r, ok := reader.(*telegramReader); ok {
 			// Part refreshes expired references and handles DC migration by
 			// replacing r.doc. Fork before either read so neither reader
@@ -75,10 +80,12 @@ func (p *rangeParts) size(pos int64) int {
 // Hysteresis keeps the request depth steady around a target.
 func (p *rangeParts) depth(pos int64) int {
 	sent := pos - p.span.Start
-	// Browsers often abandon an opening range or seek again immediately.
-	// Keep that phase at two reads and only accelerate sustained delivery.
-	if sent < 2*TelegramWindow || p.canBoost == nil || !p.canBoost() {
+	// Keep the initial pair small in case the browser immediately seeks again.
+	if sent < 2*int64(p.small) || p.canBoost == nil || !p.canBoost() {
 		return 2
+	}
+	if sent < openingWindow {
+		return 4 // next limits additional reads to the opening window.
 	}
 	if p.duration <= 0 {
 		// Unknown bitrate: accelerate just the opening of this range.
@@ -127,10 +134,16 @@ func (p *rangeParts) next(pos int64) ([]byte, error) {
 	depth := p.depth(pos)
 	for p.queued < depth && p.cursor <= p.span.End && !p.failed.Load() {
 		size := p.size(p.cursor)
+		step := int64(size) - p.cursor%int64(size)
+		// During startup overlap small reads, but don't speculate past the
+		// opening window with a third or fourth read. Keep the normal pair
+		// moving even when a seek isn't aligned to a Telegram boundary.
+		if p.queued >= 2 && pos-p.span.Start < openingWindow && p.cursor-p.span.Start+step > openingWindow {
+			break
+		}
 		slot := &p.slots[(p.head+p.queued)%len(p.slots)]
 		p.start(slot, p.cursor, size)
 		p.queued++
-		step := int64(size) - p.cursor%int64(size)
 		p.cursor += min(step, p.span.End-p.cursor+1)
 	}
 	if p.queued == 0 {
